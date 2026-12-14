@@ -61,15 +61,27 @@ caller's choice.
       Source                       where bytes come from
 ```
 
-**Source** answers two questions about one stream, how big it is and what
-bytes a range holds, and says whether it is still the same file. A file on
-disk and a block of memory are the two that ship; a caller can supply its own.
+**Source** answers two questions about one stream: what it is now (there or
+not, how long, and which incarnation, a number that changes when the file
+under the name is another file) and what bytes a range holds. It is never
+asked to wait. A file on disk and a block of memory are the two that ship; a
+caller can supply its own. The file source asks the path, not a descriptor it
+kept, which file it is, so a log rotated away by renaming is seen as replaced;
+and it refuses anything that is not a regular file without blocking on it.
 
-**LineIndex** maps a line number to a byte offset over one source and only
-ever grows. Beside each offset it keeps a byte of facts (level, first line of
-a record or not, cut short or not), and a timestamp for the first line of each
-record. The text is not kept. When the file gets shorter or is replaced, the
-stream starts a new generation and the layers above are told once.
+**LineIndex** maps a line number to a span of bytes over one source. It is
+driven: each call reads what is new, up to a budget, and returns. The text is
+not kept. It stores, for every line, the distance to the next line and a byte
+of flags, packed in blocks with the narrowest width that fits; see
+[Measured](#measured). Later phases add to the flag byte (level, first line of
+a record) and keep a timestamp for the first line of each record.
+
+When the stream is not the one that was indexed, the index starts over and
+says so once: the incarnation changed, the stream is shorter than what was
+read, it is gone, or the last 16 bytes that were read are no longer what is
+there. The last of these catches a log cut to nothing and written again past
+its old length between two looks. It does not catch one whose bytes at that
+place are the same again; that is caught as soon as they differ.
 
 **Format** reads one line and says whether it starts a record and where its
 timestamp, level, name and message are. A line it does not recognise is all
@@ -89,6 +101,22 @@ possible: rows appended at the end, rows dropped at the start, rows that grew
 in the middle. Only a change of filter is a reset, because a reset throws
 away the scroll position and the selection. It fetches text only for the rows
 a view asks for.
+
+## What a line is
+
+In bytes; the index knows nothing about characters.
+
+- A line ends at `\n`. The `\n` is not part of it, and neither is a `\r`
+  right before it.
+- Bytes after the last `\n` are not a line yet, and are not handed out until
+  their `\n` is written.
+- No line is longer than a limit (32 KiB unless told otherwise). A longer run
+  with no `\n` is cut into pieces of exactly the limit, each marked as cut,
+  with the remainder as the last piece. A cut can fall inside a multi-byte
+  character; the code that turns a span into text repairs that by reading a
+  few bytes either side.
+- The lines of the first N bytes of a stream are the same however those bytes
+  arrived: all at once or a byte at a time, with any budget.
 
 ## Promises
 
@@ -118,19 +146,27 @@ a view asks for.
 - **Late continuation lines.** A record's continuation may arrive after rows
   of another stream were placed behind the record. Inserting it under its
   record moves row numbers; appending it at the end splits the record.
-- **Remote views.** When the files and the screen are on different machines,
-  a view may be answered over a wire the caller owns. Whether the Qt adapter
-  talks to a view through an asynchronous seam, or directly to `Session`, is
-  decided before the adapter is written.
-- **A cap on the index.** Probably none in the first release, only a report of
-  what is used. To be settled by measurement.
+- **A bound on the index.** An index that runs for as long as the stream is
+  written grows without end: a day of the built-in flood is 90 MiB for one
+  stream. Three ways to bound it are on the table: forget the oldest lines,
+  index only while somebody is looking, or keep only every 64th line start and
+  find the rest by reading forward (measured below: about half the memory, and
+  a read on every lookup). To be settled with the view, in phase 3.
+
+## Settled
+
+- **Views can be remote.** The first consumer indexes on the device that
+  writes the logs and looks at them from another machine, over a wire it owns.
+  So the Qt adapter talks to a view through an asynchronous seam and takes
+  rows that arrive later; a view inside the same process answers at once
+  through the same seam. Sources stay local and synchronous.
 
 ## Order of work
 
 | Phase | What | Done when |
 | --- | --- | --- |
-| 0 | Repository, CI, synthetic logs, a baseline benchmark | CI is green on amd64 and arm64 |
-| 1 | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
+| 0 (done) | Repository, CI, synthetic logs, a baseline benchmark | CI is green on amd64 and arm64 |
+| 1 (done) | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
 | 2 | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
 | 3 | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
@@ -143,9 +179,37 @@ Reusable visual components, a command line product, wire formats, directory
 layouts and run detection, retention and rotation, collapsing repeated lines,
 regular expression filters, compressed files as sources, a persistent index.
 
+## Measured
+
+On one amd64 desktop, a Release build with GCC 11, the file in the page cache.
+The input is the built-in flood: 505 lines a second, 21 bytes a line on
+average. Run `taildex-bench-index` and `taildex-bench-naive` for your own.
+
+| Remembering where the lines are | Resident bytes a line | A day of the flood (43.6 million lines) |
+| --- | --- | --- |
+| every line as a `std::string` | 56 | 2.3 GiB |
+| an 8-byte offset and a flag byte, in two vectors | 10.1 | 420 MiB |
+| the index (a stride and a flag byte, in packed blocks) | 2.2 | 90 MiB |
+
+- Indexing reads about 2.5 GiB a second, 120 million lines a second.
+- Finding one line takes about 40 ns: its block's first offset plus up to 255
+  strides.
+- Reading the text of a screen of 40 lines takes about 8 microseconds.
+- Keeping only every 64th line start instead, and reading forward from it,
+  finds a line in about 0.8 microseconds. It would halve the memory once the
+  flag byte is counted, at the price of a read, and so a possible failure, on
+  every lookup. Not taken for now; it is one way to bound the index.
+
 ## Testing
 
-Everything is tested through the interface of core over a memory source.
-Property tests compare the index with reading the whole text and splitting it.
-Each built-in format has a table of lines and the fields expected from them.
-Benchmarks use `taildex-loggen`; no recorded log is ever checked in.
+Everything is tested over a memory source. The index is held to one property:
+whatever is done to a stream (grown, cut, replaced, removed) and however its
+bytes are fed in, the index of what has been read is the one worked out from
+that text all at once. A script of such operations is checked after every
+step; a random number generator writes the scripts in the test suite and
+libFuzzer writes them in CI. The check was shown to fail when the index is
+made wrong on purpose (a cut one byte early, a forgotten byte across a read, a
+missed truncation, an ignored budget, a block sealed at the wrong offset).
+
+Each built-in format will have a table of lines and the fields expected from
+them. Benchmarks use `taildex-loggen`; no recorded log is ever checked in.

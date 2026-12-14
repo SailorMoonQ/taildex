@@ -8,10 +8,11 @@ You give it a set of log files that are still being written. It answers
 "how many records are there at each level", and it does so without keeping the
 text of the log in memory. Drawing the rows is yours.
 
-**Status: early skeleton.** The repository builds, tests and installs, and it
-has the synthetic log generator the engine will be tested and measured
-against. The engine itself is not written yet. See [docs/design.md](docs/design.md)
-for what is planned and in what order.
+**Status: the index works; nothing above it exists yet.** The line index and
+the sources it reads from are written, tested and measured. Formats, views,
+filters, the session interface and the Qt adapter are not, so there is nothing
+to link against yet beyond the `Source` types. See
+[docs/design.md](docs/design.md) for what is planned and in what order.
 
 ## Why
 
@@ -24,7 +25,10 @@ itself.
 
 taildex keeps an index instead: where each line starts, a byte of facts about
 it, and the positions that pass the current filter. The text stays on disk and
-is read a screen at a time.
+is read a screen at a time. Measured on the same flood, the index holds 2.2
+bytes a line, is built at about 2.5 GiB a second, and finds a line in about 40
+nanoseconds; `taildex-bench-index` prints the numbers for your machine, and
+[docs/design.md](docs/design.md#measured) has the table.
 
 ## Who it is for
 

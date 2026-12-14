@@ -80,3 +80,30 @@ jobs:
       - name: Build a consumer both ways, installed and add_subdirectory
         if: matrix.sanitize == ''
         run: scripts/check-consumer.sh build
+
+  # The index held against its text, with libFuzzer writing the scripts. Short
+  # on purpose: it runs on every push, and a longer hunt is run by hand.
+  fuzz:
+    name: fuzz the index, clang 14
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCMAKE_CXX_COMPILER=clang++-14
+          -DTAILDEX_BUILD_FUZZ=ON
+          -DTAILDEX_BUILD_TESTS=OFF
+          -DTAILDEX_BUILD_TOOLS=OFF
+          -DTAILDEX_BUILD_BENCH=OFF
+          -DTAILDEX_SANITIZE=fuzzer-no-link,address,undefined
+
+      - name: Build
+        run: |
+          cmake --build build -j "$(nproc)"
+
+      - name: Fuzz for a minute
+        run: |
+          build/fuzz/taildex-fuzz-index -max_total_time=60 -max_len=4096 -print_final_stats=1

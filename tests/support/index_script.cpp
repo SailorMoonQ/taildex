@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The taildex Authors
+#include "support/index_script.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "index/line_index.h"
+#include "taildex/memory_source.h"
+#include "taildex/source.h"
+
+namespace taildex::testing {
+namespace {
+
+using index::Advanced;
+using index::IndexOptions;
+using index::LineIndex;
+using index::LineSpan;
+
+// Small limits, so that a short script reaches every edge: lines longer than
+// the longest allowed, reads that end inside a line, budgets that run out.
+constexpr std::uint32_t kMaxLineChoices = 12;
+constexpr std::size_t kChunkChoices = 9;
+constexpr std::size_t kAppendChoices = 40;
+constexpr std::size_t kBudgetChoices = 40;
+constexpr int kOperationChoices = 8;
+
+// What a script's bytes become in the stream: mostly letters, a quarter line
+// ends, and enough carriage returns to land some of them before a line end.
+constexpr std::array<char, 8> kAlphabet = {'a', 'a', 'b', '\n', '\r', 'a', 'b', '\n'};
+
+// The script, a byte at a time. Past its end every byte is zero.
+class ScriptReader {
+ public:
+    explicit ScriptReader(std::string_view script) : script_(script) {}
+
+    [[nodiscard]] bool AtEnd() const { return position_ >= script_.size(); }
+
+    [[nodiscard]] std::uint8_t Next() {
+        if (AtEnd()) return 0;
+
+        return static_cast<std::uint8_t>(script_[position_++]);
+    }
+
+ private:
+    std::string_view script_;
+    std::size_t position_ = 0;
+};
+
+// A stream, an index over it, and what the stream holds as the test knows it.
+class Scenario {
+ public:
+    Scenario(std::uint32_t max_line_bytes, std::size_t read_chunk_bytes)
+        : max_line_bytes_(max_line_bytes), index_(source_, Options(max_line_bytes, read_chunk_bytes)) {}
+
+    void Append(std::string_view bytes) {
+        source_.Append(bytes);
+        text_.append(bytes);
+        present_ = true;
+    }
+
+    void Truncate(std::size_t size) {
+        source_.Truncate(size);
+        if (size < text_.size()) text_.resize(size);
+    }
+
+    void Replace(std::string bytes) {
+        text_ = bytes;
+        source_.Replace(std::move(bytes));
+        present_ = true;
+    }
+
+    void Remove() {
+        source_.Remove();
+        text_.clear();
+        present_ = false;
+    }
+
+    [[nodiscard]] std::size_t TextSize() const { return text_.size(); }
+
+    // Advance once and say what is wrong afterwards, or nothing.
+    [[nodiscard]] std::string AdvanceAndCheck(std::size_t budget_bytes) {
+        MakeAStaleStreamVisible();
+
+        const bool expect_start_over = WillStartOver();
+        const std::uint64_t lines_before = expect_start_over ? 0 : index_.LineCount();
+        const std::uint64_t scanned_before = expect_start_over ? 0 : index_.ScannedBytes();
+        const std::uint64_t generation_before = index_.Generation();
+
+        const Advanced advanced = index_.Advance(budget_bytes);
+
+        seen_incarnation_ = source_.Stat().incarnation;
+        read_text_ = text_.substr(0, static_cast<std::size_t>(index_.ScannedBytes()));
+
+        if (!advanced.error.empty()) return "unexpected error: " + advanced.error;
+        if (advanced.started_over != expect_start_over) {
+            return std::string("started_over is ") + (advanced.started_over ? "true" : "false") +
+                   ", expected the opposite";
+        }
+        if (index_.Generation() != generation_before + (expect_start_over ? 1 : 0)) {
+            return "the generation moved without a start over, or did not move with one";
+        }
+        if (index_.ScannedBytes() > text_.size()) return "read past the end of the stream";
+        if (index_.ScannedBytes() - scanned_before > budget_bytes) return "read more than the budget";
+        if (index_.LineCount() != lines_before + advanced.lines_added) {
+            return "lines_added is not how many lines were added";
+        }
+        if (advanced.caught_up != (index_.ScannedBytes() == text_.size())) {
+            return "caught_up does not say whether everything was read";
+        }
+
+        return Mismatch(index_, read_text_, max_line_bytes_);
+    }
+
+    // Advance until everything is read, checking after every step.
+    [[nodiscard]] std::string CatchUpAndCheck() {
+        const std::size_t whole_stream = std::numeric_limits<std::size_t>::max();
+
+        const std::string mismatch = AdvanceAndCheck(whole_stream);
+        if (!mismatch.empty()) return mismatch;
+        if (index_.ScannedBytes() != text_.size()) return "an unlimited budget did not read everything";
+
+        return {};
+    }
+
+ private:
+    static IndexOptions Options(std::uint32_t max_line_bytes, std::size_t read_chunk_bytes) {
+        IndexOptions options;
+        options.max_line_bytes = max_line_bytes;
+        options.read_chunk_bytes = read_chunk_bytes;
+        return options;
+    }
+
+    // The bytes the index will compare: the last kTailBytes it read.
+    [[nodiscard]] std::string_view TailOf(std::string_view text) const {
+        const std::size_t scanned = read_text_.size();
+        const std::size_t tail = scanned < index::kTailBytes ? scanned : index::kTailBytes;
+        return text.substr(scanned - tail, tail);
+    }
+
+    // What the index is documented to notice, said again here on purpose: the
+    // stream is gone, is another incarnation, is shorter than what was read,
+    // or has grown and no longer ends what was read the way it did.
+    [[nodiscard]] bool WillStartOver() {
+        if (read_text_.empty()) return false;
+        if (!present_) return true;
+        if (source_.Stat().incarnation != seen_incarnation_) return true;
+        if (text_.size() < read_text_.size()) return true;
+        if (text_.size() == read_text_.size()) return false;
+
+        return TailOf(text_) != TailOf(read_text_);
+    }
+
+    // THE ONE CASE THE INDEX IS DOCUMENTED NOT TO CATCH: the stream was cut
+    // and written again, and where the index looks its bytes are the same as
+    // before (or it is exactly as long as before, so the index does not look).
+    // What the index holds is then of a text that is no longer there, by
+    // design. The test makes the stream a new incarnation instead, which the
+    // index does catch, so that everything else can be held to the text.
+    void MakeAStaleStreamVisible() {
+        if (!present_ || WillStartOver()) return;
+
+        const bool same_text = std::string_view(text_).substr(0, read_text_.size()) == read_text_;
+        if (!same_text) source_.Replace(text_);
+    }
+
+    std::uint32_t max_line_bytes_;
+    MemorySource source_;
+    LineIndex index_;
+    std::string text_;
+    bool present_ = false;
+    // The stream's bytes as they were when the index read them.
+    std::string read_text_;
+    std::uint64_t seen_incarnation_ = 0;
+};
+
+std::string TextFrom(ScriptReader& script, std::size_t length) {
+    std::string text;
+    for (std::size_t i = 0; i < length; ++i) text.push_back(kAlphabet[script.Next() % kAlphabet.size()]);
+
+    return text;
+}
+
+}  // namespace
+
+std::vector<ExpectedLine> LinesOf(std::string_view text, std::uint32_t max_line_bytes) {
+    std::vector<ExpectedLine> lines;
+
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const std::size_t newline = text.find('\n', start);
+        const bool terminated = newline != std::string_view::npos;
+        std::size_t left = (terminated ? newline : text.size()) - start;
+
+        // More than a line may hold: full pieces come off the front.
+        while (left > max_line_bytes) {
+            lines.push_back({start, max_line_bytes, true});
+            start += max_line_bytes;
+            left -= max_line_bytes;
+        }
+
+        // What is left with no line end is not a line yet.
+        if (!terminated) break;
+
+        const bool carriage_return = left > 0 && text[start + left - 1] == '\r';
+        lines.push_back({start, static_cast<std::uint32_t>(left - (carriage_return ? 1 : 0)), false});
+        start = newline + 1;
+    }
+
+    return lines;
+}
+
+std::string Mismatch(const index::LineIndex& index, std::string_view text, std::uint32_t max_line_bytes) {
+    const std::vector<ExpectedLine> expected = LinesOf(text, max_line_bytes);
+    if (index.LineCount() != expected.size()) {
+        return "the index has " + std::to_string(index.LineCount()) + " lines, the text has " +
+               std::to_string(expected.size());
+    }
+
+    for (std::size_t line = 0; line < expected.size(); ++line) {
+        const LineSpan span = index.Line(line);
+        const ExpectedLine& want = expected[line];
+        if (span.offset == want.offset && span.length == want.length && span.cut == want.cut) continue;
+
+        return "line " + std::to_string(line) + " is at " + std::to_string(span.offset) + " + " +
+               std::to_string(span.length) + (span.cut ? " cut" : "") + ", the text has it at " +
+               std::to_string(want.offset) + " + " + std::to_string(want.length) +
+               (want.cut ? " cut" : "");
+    }
+
+    return {};
+}
+
+std::string RunIndexScript(std::string_view script_bytes) {
+    ScriptReader script(script_bytes);
+    const std::uint32_t max_line_bytes = 1 + script.Next() % kMaxLineChoices;
+    const std::size_t read_chunk_bytes = 1 + script.Next() % kChunkChoices;
+    Scenario scenario(max_line_bytes, read_chunk_bytes);
+
+    while (!script.AtEnd()) {
+        std::string mismatch;
+
+        const int operation = script.Next() % kOperationChoices;
+        if (operation <= 3) {
+            const std::size_t length = script.Next() % kAppendChoices;
+            scenario.Append(TextFrom(script, length));
+        } else if (operation == 4) {
+            mismatch = scenario.AdvanceAndCheck(script.Next() % kBudgetChoices);
+        } else if (operation == 5) {
+            mismatch = scenario.CatchUpAndCheck();
+        } else if (operation == 6) {
+            scenario.Truncate(script.Next() % (scenario.TextSize() + 1));
+        } else if (script.Next() % 2 == 0) {
+            scenario.Remove();
+        } else {
+            const std::size_t length = script.Next() % kAppendChoices;
+            scenario.Replace(TextFrom(script, length));
+        }
+
+        if (!mismatch.empty()) return mismatch;
+    }
+
+    return scenario.CatchUpAndCheck();
+}
+
+}  // namespace taildex::testing

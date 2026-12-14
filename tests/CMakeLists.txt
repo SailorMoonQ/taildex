@@ -23,12 +23,18 @@ endif()
 include(Catch)
 
 add_executable(taildex_tests
+    file_source_test.cpp
+    line_index_property_test.cpp
+    line_index_test.cpp
+    line_table_test.cpp
+    memory_source_test.cpp
     synthetic_log_test.cpp
     version_test.cpp)
 
 target_link_libraries(taildex_tests PRIVATE
     taildex::taildex
     taildex_synth
+    taildex_test_support
     Catch2::Catch2WithMain)
 taildex_apply_build_flags(taildex_tests)
 

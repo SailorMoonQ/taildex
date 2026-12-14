@@ -33,8 +33,15 @@ which account or organization it lives under. Do none of these unasked.
 - **core** (`include/taildex/`, `src/`): C++17 and the standard library, and
   nothing else. No Qt, no thread, no clock read, no sleep, nothing printed.
   Bytes come in through one seam; errors go out as values.
+- **`include/taildex/` is the installed interface**, and a header there is a
+  promise. What is not yet promised lives under `src/` (the line index is
+  there until the session interface exists); tests and benchmarks reach it
+  through a private include path.
 - **`synth/`**: synthetic logs for tests, benchmarks and `taildex-loggen`.
   Not part of the library and never installed.
+- **`tests/support/`**: what the tests and the fuzz targets share. The index
+  is held against its text by `index_script`, and a change to what the index
+  promises changes that check in the same commit.
 - **Qt adapter** (planned): its own build target, off by default, QtCore only.
 - Tests, tools and benchmarks build only when taildex is the top-level
   project. `scripts/check-consumer.sh` holds that, and holds both ways of
@@ -64,5 +71,11 @@ scripts/check-consumer.sh build/ci
 ```
 
 `dev` is Debug with AddressSanitizer and UBSan; `ci` is Release. Warnings are
-errors. A change that alters behaviour changes `docs/design.md` and the README
-in the same commit.
+errors. The fuzz targets need Clang (`-DTAILDEX_BUILD_FUZZ=ON`, see
+`fuzz/CMakeLists.txt`) and run in CI.
+
+A test that guards a rule is shown to fail first: break the rule in the code,
+watch the test go red, put the code back.
+
+A change that alters behaviour changes `docs/design.md` and the README in the
+same commit.
