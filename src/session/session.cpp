@@ -149,6 +149,8 @@ struct Session::Stream {
 
 Session::Session() = default;
 
+Session::Session(const SessionOptions& options) : generation_(options.first_generation) {}
+
 Session::~Session() = default;
 
 StreamId Session::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {

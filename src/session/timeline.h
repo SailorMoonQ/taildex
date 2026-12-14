@@ -17,9 +17,14 @@
 // a stream that nothing interleaves with are one run however long the stream
 // grows. Runs are kept in blocks of kRunsPerBlock; a full block is packed with
 // the narrowest widths that hold its stream numbers and its counts, and
-// carries how many lines of each stream came before it. A run of one line of
-// one of a few hundred streams costs two bytes, so streams whose records
-// alternate line by line cost about as much again as their indexes do.
+// carries how many lines of each stream came before it, eight bytes a stream.
+//
+// WHAT THAT COSTS depends on how many streams there are. A run of one line is
+// two bytes, and a block's account of what came before it is spread over its
+// 256 runs: with records alternating line by line, 2.2 bytes a row for four
+// streams, 2.6 for sixteen, 4.1 for sixty-four and 12.5 for three hundred.
+// This is made for tens of streams. For hundreds the account would have to be
+// kept every so many blocks instead of in each.
 //
 #include <cstddef>
 #include <cstdint>

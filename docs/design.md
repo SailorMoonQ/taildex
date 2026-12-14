@@ -293,6 +293,14 @@ cut falls inside is not put back together.
   whoever merges; keeping it would cost twice the index for a log where every
   line is a record (4 bytes a record packed, 20 MiB a day on top of 10.5).
   Whatever needs the times again reads the streams again.
+- **A session is told where its generations start.** Dropping a session and
+  making another is what bounds memory, and somebody may go on looking across
+  that with row numbers of the old one in hand. A generation tells the two
+  apart only if they do not start at the same one, and core has no clock to
+  pick one by, so whoever makes a session says: a counter they keep, or the
+  time. Nothing is kept for whoever looks, so a session cannot know that
+  nobody is looking any more; dropping an idle one is its maker's business
+  too.
 - **The index is bounded by how long somebody looks.** An index that runs for
   as long as its stream is written grows without end: 90 MiB for a day of the
   built-in flood. Forgetting the oldest lines would lose the beginning of a
@@ -351,6 +359,22 @@ the same seconds, which interleave as finely as records can, are 4.4 bytes a
 row together, and four floods, whose records are a hundred lines long, 2.1.
 Four steady logs of a day each, 1.3 GiB and 20.7 million rows, are in the
 view 1.6 seconds after the session is made.
+
+Both the memory and the speed of a view depend on how many streams it has.
+A block of the view carries eight bytes for every stream, and the next row is
+found by looking at every stream. With every stream writing in step, so that
+records alternate line by line:
+
+| Streams | Bytes a row for the view | Rows placed a second |
+| --- | --- | --- |
+| 4 | 2.2 | 15 million |
+| 16 | 2.6 | 11 million |
+| 64 | 4.1 | 5.4 million |
+| 300 | 12.5 | 1.3 million |
+
+This is made for tens of streams. Hundreds would want the per-stream account
+kept every so many blocks and the earliest record found with a heap; neither
+is done.
 
 A stream costs about 2 KiB before its first line. While a log is first being
 indexed its file source also holds the read buffer, up to 256 KiB; two looks

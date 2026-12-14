@@ -220,6 +220,43 @@ TEST_CASE("rows asked for by a generation that is gone are not given") {
     CHECK(stale.state.end_row == 1);
 }
 
+TEST_CASE("somebody who looked at one session is not taken in by the next, when the next starts elsewhere") {
+    // A session is dropped when nobody looks, and made again when somebody
+    // does. Whoever kept looking across that has row numbers of the first in
+    // hand, and the second may hold the same streams in another order.
+    taildex::session::SessionOptions later;
+    later.first_generation = 1000;
+    Session first;
+    Session second(later);
+    first.AddStream("app", std::make_unique<MemorySource>("one\ntwo\n"), StreamOptions{});
+    second.AddStream("app", std::make_unique<MemorySource>("two\none\n"), StreamOptions{});
+    const ViewState seen = first.Poll(kNoBudget);
+    const ViewState now = second.Poll(kNoBudget);
+
+    const RowsRead asked_with_the_old_generation = second.ReadRows(seen.generation, 0, kEveryRow);
+
+    CHECK(now.generation == 1000);
+    CHECK(seen.generation != now.generation);
+    CHECK(asked_with_the_old_generation.stale);
+    CHECK(asked_with_the_old_generation.rows.empty());
+}
+
+TEST_CASE("a session's generations go on from where it was told to start") {
+    taildex::session::SessionOptions options;
+    options.first_generation = 41;
+    Session session(options);
+    auto owned = std::make_unique<MemorySource>("one\n");
+    MemorySource* const source = owned.get();
+    session.AddStream("app", std::move(owned), StreamOptions{});
+    const ViewState before = session.Poll(kNoBudget);
+
+    source->Replace("two\n");
+    const ViewState after = session.Poll(kNoBudget);
+
+    CHECK(before.generation == 41);
+    CHECK(after.generation == 42);
+}
+
 TEST_CASE("a read gives the rows the view has, and no more than were asked for") {
     OneStream one("one\ntwo\nthree\nfour\n");
     const ViewState state = one.session.Poll(kNoBudget);

@@ -30,6 +30,14 @@
 // so one that arrives late is known for what it is. Whether a list sticks to
 // its last row as rows arrive is the business of whoever draws it.
 //
+// For the same reason a session cannot know that nobody is looking any more.
+// Dropping one that is idle, which is what bounds what it holds, is for
+// whoever made it. And somebody may go on looking across that: they meet the
+// next session with row numbers of the last one in hand. A generation tells
+// the two apart only if no two sessions they can meet start at the same one,
+// so a session is told where to start (SessionOptions::first_generation); a
+// counter its maker keeps, or the time it was made, will do.
+//
 // SEVERAL STREAMS IN ONE VIEW are put in order of time, a record at a time: a
 // record and the lines under it stay together, and a record goes before
 // another when its time is earlier, or the same and its stream was added
@@ -74,6 +82,12 @@ struct StreamOptions {
     std::uint32_t max_line_bytes = 32 * 1024;
     // How many lines a record may have.
     std::uint32_t max_record_lines = 256;
+};
+
+struct SessionOptions {
+    // The generation the view starts at; see the top of this file. Each later
+    // generation is one more.
+    std::uint64_t first_generation = 1;
 };
 
 // Where a view stands; see the top of this file.
@@ -136,6 +150,7 @@ struct StreamState {
 class Session {
  public:
     Session();
+    explicit Session(const SessionOptions& options);
     ~Session();
 
     Session(const Session&) = delete;
