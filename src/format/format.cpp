@@ -100,13 +100,19 @@ class Rcutils final : public Format {
         reader.Skip(time->length);
         if (!reader.Take("] [")) return Unrecognised(line);
 
-        const std::optional<std::string_view> name = reader.TakeUntil("]: ");
-        if (!name) return Unrecognised(line);
-
+        // A severity, a time and the opening of a name: this is a record,
+        // whatever follows. The text may be only the beginning of a line, and
+        // a name that does not end in it is not read; the line is a record
+        // all the same, and not more of the one above it.
         ParsedLine parsed;
         parsed.starts_record = true;
         parsed.time_nanos = time->nanos;
         parsed.level = LevelNamed(*severity);
+        parsed.message = reader.Rest();
+
+        const std::optional<std::string_view> name = reader.TakeUntil("]: ");
+        if (!name) return parsed;
+
         parsed.name = *name;
         parsed.message = reader.Rest();
         return parsed;
@@ -126,14 +132,20 @@ class PythonLogging final : public Format {
         reader.Skip(time->length);
         if (!reader.Take(kSeparator)) return Unrecognised(line);
 
-        const std::optional<std::string_view> name = reader.TakeUntil(kSeparator);
-        if (!name) return Unrecognised(line);
-        const std::optional<std::string_view> level = reader.TakeUntil(kSeparator);
-        if (!level) return Unrecognised(line);
-
+        // A time and the separator after it: this is a record, whatever
+        // follows. The text may be only the beginning of a line, and a name
+        // or a level that does not end in it is not read; the line is a
+        // record all the same, and not more of the one above it.
         ParsedLine parsed;
         parsed.starts_record = true;
         parsed.time_nanos = time->nanos;
+        parsed.message = reader.Rest();
+
+        const std::optional<std::string_view> name = reader.TakeUntil(kSeparator);
+        if (!name) return parsed;
+        const std::optional<std::string_view> level = reader.TakeUntil(kSeparator);
+        if (!level) return parsed;
+
         parsed.level = LevelNamed(*level);
         parsed.name = *name;
         parsed.message = reader.Rest();

@@ -39,9 +39,11 @@
 // not one record without end. A piece after a cut never begins a record: it
 // is the rest of a line.
 //
-// The format is shown the beginning of a line, at most kClassifyBytes of it,
-// with terminal escape sequences removed. Without a format every line is a
-// record by itself.
+// The format is shown the beginning of a line, at most classify_bytes of it,
+// with terminal escape sequences removed. What it says of that beginning is
+// what the index keeps, and a level that lies past it is not seen: the line
+// is then a record of no level. Without a format every line is a record by
+// itself.
 //
 // WHEN THE STREAM IS NOT THE ONE THAT WAS INDEXED, the index starts over from
 // nothing and says so (`started_over`, and Generation() moves). That is when
@@ -78,7 +80,7 @@ inline constexpr std::size_t kTailBytes = 16;
 // The longest line an index can be told to allow.
 inline constexpr std::uint32_t kMaxLineBytesLimit = 1U << 30;
 
-// How much of a line's beginning a format is shown.
+// How much of a line's beginning a format is shown, unless told otherwise.
 inline constexpr std::size_t kClassifyBytes = 512;
 
 struct IndexOptions {
@@ -92,6 +94,8 @@ struct IndexOptions {
     const format::Format* format = nullptr;
     // How many lines a record may have, its first included. At least 1.
     std::uint32_t max_record_lines = 256;
+    // How much of a line's beginning the format is shown. At least 1.
+    std::size_t classify_bytes = kClassifyBytes;
 };
 
 // One line: where its bytes are. The terminator is not among them.
@@ -192,7 +196,7 @@ class LineIndex {
     std::uint64_t generation_ = 0;
 
     // The beginning of the open line as far as earlier reads held it, at most
-    // kClassifyBytes. Kept only when there is a format to show it to.
+    // classify_bytes. Kept only when there is a format to show it to.
     std::string open_head_;
     // The open line is the rest of a line that was cut.
     bool open_line_follows_cut_ = false;

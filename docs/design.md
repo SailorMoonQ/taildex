@@ -167,7 +167,11 @@ No level is read out of a message. A line saying "error" somewhere is not an
 error, and nothing infers a stack trace from how lines look.
 
 The format is shown the beginning of a line, at most 512 bytes, with terminal
-escape sequences removed. A level that lies past that is not seen.
+escape sequences removed. A level that lies past that is not seen: the line
+still begins a record, because its beginning says so, and has no level. What
+the index keeps is what the format said of that beginning, and it is the
+index a row's level and place in a record come from, not a second reading of
+the whole text.
 
 ## Text
 

@@ -36,6 +36,7 @@ IndexOptions Normalized(IndexOptions options) {
     options.max_line_bytes = std::clamp(options.max_line_bytes, std::uint32_t{1}, kMaxLineBytesLimit);
     options.read_chunk_bytes = std::max(options.read_chunk_bytes, std::size_t{1});
     options.max_record_lines = std::max(options.max_record_lines, std::uint32_t{1});
+    options.classify_bytes = std::max(options.classify_bytes, std::size_t{1});
     return options;
 }
 
@@ -235,7 +236,7 @@ void LineIndex::Scan(std::string_view bytes) {
 std::string_view LineIndex::OpenLineHead(std::string_view bytes, std::uint64_t known_bytes) {
     if (options_.format == nullptr) return {};
 
-    const auto wanted = static_cast<std::size_t>(std::min<std::uint64_t>(known_bytes, kClassifyBytes));
+    const auto wanted = static_cast<std::size_t>(std::min<std::uint64_t>(known_bytes, options_.classify_bytes));
     const std::uint64_t line_start = table_.EndOffset();
     if (line_start >= scanned_) return bytes.substr(static_cast<std::size_t>(line_start - scanned_), wanted);
 
@@ -251,11 +252,12 @@ void LineIndex::RememberOpenLine(std::string_view bytes) {
     const std::uint64_t line_start = table_.EndOffset();
     if (line_start >= scanned_) {
         const std::string_view open = bytes.substr(static_cast<std::size_t>(line_start - scanned_));
-        open_head_.assign(open.substr(0, kClassifyBytes));
+        open_head_.assign(open.substr(0, options_.classify_bytes));
         return;
     }
 
-    if (open_head_.size() < kClassifyBytes) open_head_.append(bytes.substr(0, kClassifyBytes - open_head_.size()));
+    const std::size_t limit = options_.classify_bytes;
+    if (open_head_.size() < limit) open_head_.append(bytes.substr(0, limit - open_head_.size()));
 }
 
 void LineIndex::AddLine(std::uint32_t stride, std::uint8_t flags, std::string_view head) {

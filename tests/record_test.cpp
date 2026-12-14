@@ -232,14 +232,17 @@ TEST_CASE("a format is shown the beginning of a line, and what lies past it is n
     const std::string long_name(taildex::index::kClassifyBytes, 'n');
     const std::string long_message(4 * taildex::index::kClassifyBytes, 'm');
     MemorySource source(
+        "2026-12-14 07:40:29,782 - root - WARNING - a record above\n"
         "2026-12-14 07:40:29,782 - " + long_name + " - ERROR - out of reach\n"
         "2026-12-14 07:40:29,782 - root - ERROR - " + long_message + "\n");
     LineIndex index(source, With(*format));
 
     index.Advance(kNoBudget);
 
-    CHECK(RecordsOf(index) == "BB");
-    CHECK(LevelsOf(index) == std::vector<Level>{Level::kNone, Level::kError});
+    // The second line begins with a timestamp, so it begins a record, and is
+    // not taken for more of the warning above it. Its level was not seen.
+    CHECK(RecordsOf(index) == "BBB");
+    CHECK(LevelsOf(index) == std::vector<Level>{Level::kWarn, Level::kNone, Level::kError});
 }
 
 TEST_CASE("the built-in flood is five records a second, each of 101 lines") {

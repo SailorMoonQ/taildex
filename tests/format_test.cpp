@@ -199,6 +199,28 @@ TEST_CASE("a line with an ISO timestamp, a level and a name is read") {
     CheckLines(*format, kIsoLines);
 }
 
+TEST_CASE("a line whose beginning is a record's is a record, even when the rest is out of reach") {
+    // What a format is shown may be only the beginning of a long line. A line
+    // that begins as a record does is one, and is not taken for more of the
+    // record above it; what could not be read is left empty.
+    const std::unique_ptr<Format> python = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> rcutils = taildex::format::RcutilsFormat();
+
+    const ParsedLine no_level_yet = python->Parse("2026-12-14 07:40:29,782 - a.very.long.logger.na");
+    const ParsedLine no_message_yet = python->Parse("2026-12-14 07:40:29,782 - root - ERR");
+    const ParsedLine no_name_end = rcutils->Parse("[ERROR] [1797234031.909233048] [a_very_long_node_na");
+
+    CHECK(no_level_yet.starts_record);
+    CHECK(no_level_yet.time_nanos == kPythonTime);
+    CHECK(no_level_yet.level == Level::kNone);
+    CHECK(no_level_yet.name.empty());
+    CHECK(no_message_yet.starts_record);
+    CHECK(no_message_yet.level == Level::kNone);
+    CHECK(no_name_end.starts_record);
+    CHECK(no_name_end.level == Level::kError);
+    CHECK(no_name_end.name.empty());
+}
+
 TEST_CASE("a timestamp with no zone is read in the zone its format was told") {
     const std::unique_ptr<Format> utc = taildex::format::PythonLoggingFormat(0s);
     const std::unique_ptr<Format> ahead = taildex::format::PythonLoggingFormat(8h);

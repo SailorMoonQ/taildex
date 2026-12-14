@@ -18,6 +18,7 @@
 // record is, too: half the scripts give the index a format, and the text is
 // folded into records here by the rule line_index.h states.
 //
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -43,6 +44,7 @@ struct IndexRules {
     // None: every line is a record by itself.
     const format::Format* format = nullptr;
     std::uint32_t max_record_lines = 1;
+    std::size_t classify_bytes = index::kClassifyBytes;
 };
 
 // The lines of `text`, worked out from all of it at once.

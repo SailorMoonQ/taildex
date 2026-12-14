@@ -33,6 +33,8 @@ constexpr std::size_t kAppendChoices = 40;
 constexpr std::size_t kRewriteChoices = 120;
 constexpr std::size_t kBudgetChoices = 40;
 constexpr std::uint32_t kRecordLineChoices = 4;
+// 0 leaves the index's own limit; the letter format looks at two bytes.
+constexpr std::size_t kClassifyChoices = 4;
 constexpr int kOperationChoices = 8;
 
 // What a script's bytes become in the stream: mostly letters, a quarter line
@@ -145,6 +147,7 @@ class Scenario {
         options.read_chunk_bytes = read_chunk_bytes;
         options.format = rules.format;
         options.max_record_lines = rules.max_record_lines;
+        options.classify_bytes = rules.classify_bytes;
         return options;
     }
 
@@ -250,11 +253,11 @@ std::vector<ExpectedLine> SpansOf(std::string_view text, std::uint32_t max_line_
 }
 
 // What `format` makes of the beginning of a line, as the index shows it one.
-format::ParsedLine Read(const format::Format* format, std::string_view text, const ExpectedLine& line) {
-    if (format == nullptr) return {};
+format::ParsedLine Read(const IndexRules& rules, std::string_view text, const ExpectedLine& line) {
+    if (rules.format == nullptr) return {};
 
-    const std::size_t shown = line.length < index::kClassifyBytes ? line.length : index::kClassifyBytes;
-    return format->Parse(text::StripEscapes(text.substr(static_cast<std::size_t>(line.offset), shown)));
+    const std::size_t shown = line.length < rules.classify_bytes ? line.length : rules.classify_bytes;
+    return rules.format->Parse(text::StripEscapes(text.substr(static_cast<std::size_t>(line.offset), shown)));
 }
 
 }  // namespace
@@ -283,7 +286,7 @@ std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules
             continue;
         }
 
-        const format::ParsedLine parsed = Read(rules.format, text, line);
+        const format::ParsedLine parsed = Read(rules, text, line);
         if (parsed.starts_record) {
             recognised = true;
             record_lines = 1;
@@ -344,6 +347,10 @@ ScriptResult RunIndexScript(std::string_view script_bytes) {
     const std::uint8_t records = script.Next();
     rules.format = records % 2 == 0 ? &LetterFormat() : nullptr;
     rules.max_record_lines = 1 + (records / 2) % kRecordLineChoices;
+    // Often less of a line than the format looks at, so that what it is shown
+    // has to be right whichever reads the line's beginning arrived in.
+    const std::size_t shown = (records / 8) % kClassifyChoices;
+    if (shown > 0) rules.classify_bytes = shown;
     Scenario scenario(rules, read_chunk_bytes);
 
     while (!script.AtEnd()) {
