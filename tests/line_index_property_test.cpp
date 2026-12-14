@@ -20,6 +20,7 @@
 using taildex::MemorySource;
 using taildex::index::IndexOptions;
 using taildex::index::LineIndex;
+using taildex::testing::IndexRules;
 using taildex::testing::Mismatch;
 using taildex::testing::RunIndexScript;
 using taildex::testing::ScriptResult;
@@ -99,7 +100,9 @@ TEST_CASE("an index of many thousand lines is the index of its text, however it 
         index.Advance(1 + random() % 150'000);
     }
 
-    const std::string mismatch = Mismatch(index, text, options.max_line_bytes);
+    IndexRules rules;
+    rules.max_line_bytes = options.max_line_bytes;
+    const std::string mismatch = Mismatch(index, text, rules);
     REQUIRE(mismatch == "");
     REQUIRE(index.LineCount() > 20'000);
 }

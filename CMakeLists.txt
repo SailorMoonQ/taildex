@@ -26,9 +26,13 @@ include(cmake/TaildexBuildFlags.cmake)
 
 add_library(taildex STATIC
     src/file_source.cpp
+    src/format/format.cpp
+    src/format/timestamp.cpp
     src/index/line_index.cpp
     src/index/line_table.cpp
     src/memory_source.cpp
+    src/text/clean.cpp
+    src/text/line_text.cpp
     src/version.cpp)
 add_library(taildex::taildex ALIAS taildex)
 

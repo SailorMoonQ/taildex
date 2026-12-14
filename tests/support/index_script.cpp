@@ -11,9 +11,11 @@
 #include <utility>
 #include <vector>
 
+#include "format/format.h"
 #include "index/line_index.h"
 #include "taildex/memory_source.h"
 #include "taildex/source.h"
+#include "text/clean.h"
 
 namespace taildex::testing {
 namespace {
@@ -30,6 +32,7 @@ constexpr std::size_t kChunkChoices = 9;
 constexpr std::size_t kAppendChoices = 40;
 constexpr std::size_t kRewriteChoices = 120;
 constexpr std::size_t kBudgetChoices = 40;
+constexpr std::uint32_t kRecordLineChoices = 4;
 constexpr int kOperationChoices = 8;
 
 // What a script's bytes become in the stream: mostly letters, a quarter line
@@ -57,8 +60,8 @@ class ScriptReader {
 // A stream, an index over it, and what the stream holds as the test knows it.
 class Scenario {
  public:
-    Scenario(std::uint32_t max_line_bytes, std::size_t read_chunk_bytes)
-        : max_line_bytes_(max_line_bytes), index_(source_, Options(max_line_bytes, read_chunk_bytes)) {}
+    Scenario(const IndexRules& rules, std::size_t read_chunk_bytes)
+        : rules_(rules), index_(source_, Options(rules, read_chunk_bytes)) {}
 
     void Append(std::string_view bytes) {
         source_.Append(bytes);
@@ -121,7 +124,7 @@ class Scenario {
             return "caught_up does not say whether everything was read";
         }
 
-        return Mismatch(index_, read_text_, max_line_bytes_);
+        return Mismatch(index_, read_text_, rules_);
     }
 
     // Advance until everything is read, checking after every step.
@@ -136,10 +139,12 @@ class Scenario {
     }
 
  private:
-    static IndexOptions Options(std::uint32_t max_line_bytes, std::size_t read_chunk_bytes) {
+    static IndexOptions Options(const IndexRules& rules, std::size_t read_chunk_bytes) {
         IndexOptions options;
-        options.max_line_bytes = max_line_bytes;
+        options.max_line_bytes = rules.max_line_bytes;
         options.read_chunk_bytes = read_chunk_bytes;
+        options.format = rules.format;
+        options.max_record_lines = rules.max_record_lines;
         return options;
     }
 
@@ -182,7 +187,7 @@ class Scenario {
         ++blind_spots_;
     }
 
-    std::uint32_t max_line_bytes_;
+    IndexRules rules_;
     MemorySource source_;
     LineIndex index_;
     std::string text_;
@@ -201,9 +206,23 @@ std::string TextFrom(ScriptReader& script, std::size_t length) {
     return text;
 }
 
-}  // namespace
+// b... begins a record; its second letter is how severe it is.
+class Letters final : public format::Format {
+ public:
+    format::ParsedLine Parse(std::string_view line) const override {
+        format::ParsedLine parsed;
+        parsed.message = line;
+        if (line.empty() || line[0] != 'b') return parsed;
 
-std::vector<ExpectedLine> LinesOf(std::string_view text, std::uint32_t max_line_bytes) {
+        parsed.starts_record = true;
+        if (line.size() > 1 && line[1] == 'a') parsed.level = format::Level::kInfo;
+        if (line.size() > 1 && line[1] == 'b') parsed.level = format::Level::kError;
+        return parsed;
+    }
+};
+
+// Where the lines of `text` are, before anything is known about records.
+std::vector<ExpectedLine> SpansOf(std::string_view text, std::uint32_t max_line_bytes) {
     std::vector<ExpectedLine> lines;
 
     std::size_t start = 0;
@@ -230,8 +249,62 @@ std::vector<ExpectedLine> LinesOf(std::string_view text, std::uint32_t max_line_
     return lines;
 }
 
-std::string Mismatch(const index::LineIndex& index, std::string_view text, std::uint32_t max_line_bytes) {
-    const std::vector<ExpectedLine> expected = LinesOf(text, max_line_bytes);
+// What `format` makes of the beginning of a line, as the index shows it one.
+format::ParsedLine Read(const format::Format* format, std::string_view text, const ExpectedLine& line) {
+    if (format == nullptr) return {};
+
+    const std::size_t shown = line.length < index::kClassifyBytes ? line.length : index::kClassifyBytes;
+    return format->Parse(text::StripEscapes(text.substr(static_cast<std::size_t>(line.offset), shown)));
+}
+
+}  // namespace
+
+const format::Format& LetterFormat() {
+    static const Letters letters;
+    return letters;
+}
+
+std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules) {
+    std::vector<ExpectedLine> lines = SpansOf(text, rules.max_line_bytes);
+
+    // The record a line may carry on: whether a format recognised its first
+    // line, how many lines it has, and how severe it is.
+    bool recognised = false;
+    std::uint32_t record_lines = 0;
+    format::Level record_level = format::Level::kNone;
+
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        ExpectedLine& line = lines[i];
+
+        // The rest of a cut line belongs with the line.
+        if (i > 0 && lines[i - 1].cut) {
+            line.level = record_level;
+            ++record_lines;
+            continue;
+        }
+
+        const format::ParsedLine parsed = Read(rules.format, text, line);
+        if (parsed.starts_record) {
+            recognised = true;
+            record_lines = 1;
+            record_level = parsed.level;
+            line.starts_record = true;
+        } else if (recognised && record_lines < rules.max_record_lines) {
+            ++record_lines;
+        } else {
+            recognised = false;
+            record_lines = 1;
+            record_level = format::Level::kNone;
+            line.starts_record = true;
+        }
+        line.level = record_level;
+    }
+
+    return lines;
+}
+
+std::string Mismatch(const index::LineIndex& index, std::string_view text, const IndexRules& rules) {
+    const std::vector<ExpectedLine> expected = LinesOf(text, rules);
     if (index.LineCount() != expected.size()) {
         return "the index has " + std::to_string(index.LineCount()) + " lines, the text has " +
                std::to_string(expected.size());
@@ -240,12 +313,24 @@ std::string Mismatch(const index::LineIndex& index, std::string_view text, std::
     for (std::size_t line = 0; line < expected.size(); ++line) {
         const LineSpan span = index.Line(line);
         const ExpectedLine& want = expected[line];
-        if (span.offset == want.offset && span.length == want.length && span.cut == want.cut) continue;
+        const bool same_place = span.offset == want.offset && span.length == want.length && span.cut == want.cut;
+        if (!same_place) {
+            return "line " + std::to_string(line) + " is at " + std::to_string(span.offset) + " + " +
+                   std::to_string(span.length) + (span.cut ? " cut" : "") + ", the text has it at " +
+                   std::to_string(want.offset) + " + " + std::to_string(want.length) +
+                   (want.cut ? " cut" : "");
+        }
 
-        return "line " + std::to_string(line) + " is at " + std::to_string(span.offset) + " + " +
-               std::to_string(span.length) + (span.cut ? " cut" : "") + ", the text has it at " +
-               std::to_string(want.offset) + " + " + std::to_string(want.length) +
-               (want.cut ? " cut" : "");
+        if (span.starts_record != want.starts_record) {
+            return "line " + std::to_string(line) +
+                   (span.starts_record ? " begins a record and should carry one on"
+                                       : " carries a record on and should begin one");
+        }
+        if (span.level != want.level) {
+            return "line " + std::to_string(line) + " has level " +
+                   std::to_string(static_cast<int>(span.level)) + ", its record has " +
+                   std::to_string(static_cast<int>(want.level));
+        }
     }
 
     return {};
@@ -253,9 +338,13 @@ std::string Mismatch(const index::LineIndex& index, std::string_view text, std::
 
 ScriptResult RunIndexScript(std::string_view script_bytes) {
     ScriptReader script(script_bytes);
-    const std::uint32_t max_line_bytes = 1 + script.Next() % kMaxLineChoices;
+    IndexRules rules;
+    rules.max_line_bytes = 1 + script.Next() % kMaxLineChoices;
     const std::size_t read_chunk_bytes = 1 + script.Next() % kChunkChoices;
-    Scenario scenario(max_line_bytes, read_chunk_bytes);
+    const std::uint8_t records = script.Next();
+    rules.format = records % 2 == 0 ? &LetterFormat() : nullptr;
+    rules.max_record_lines = 1 + (records / 2) % kRecordLineChoices;
+    Scenario scenario(rules, read_chunk_bytes);
 
     while (!script.AtEnd()) {
         std::string mismatch;

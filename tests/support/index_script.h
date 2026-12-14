@@ -14,11 +14,16 @@
 // Any bytes are a script, so the same check is a property test fed by a random
 // number generator and a fuzz target fed by libFuzzer.
 //
+// The check covers which lines begin a record and how severe each line's
+// record is, too: half the scripts give the index a format, and the text is
+// folded into records here by the rule line_index.h states.
+//
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "format/format.h"
 #include "index/line_index.h"
 
 namespace taildex::testing {
@@ -27,16 +32,32 @@ struct ExpectedLine {
     std::uint64_t offset = 0;
     std::uint32_t length = 0;
     bool cut = false;
+    bool starts_record = false;
+    format::Level level = format::Level::kNone;
+};
+
+// What an index was told, as far as it decides which lines and records a text
+// has.
+struct IndexRules {
+    std::uint32_t max_line_bytes = 0;
+    // None: every line is a record by itself.
+    const format::Format* format = nullptr;
+    std::uint32_t max_record_lines = 1;
 };
 
 // The lines of `text`, worked out from all of it at once.
-[[nodiscard]] std::vector<ExpectedLine> LinesOf(std::string_view text, std::uint32_t max_line_bytes);
+[[nodiscard]] std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules);
 
 // What is wrong with `index` as the index of `text`, or nothing.
 [[nodiscard]] std::string Mismatch(
     const index::LineIndex& index,
     std::string_view text,
-    std::uint32_t max_line_bytes);
+    const IndexRules& rules);
+
+// A format for scripts, whose streams are made of the letters a and b: a line
+// that begins with b begins a record, as severe as its second letter says
+// (a for info, b for error, nothing for no level).
+[[nodiscard]] const format::Format& LetterFormat();
 
 // How a script went.
 struct ScriptResult {

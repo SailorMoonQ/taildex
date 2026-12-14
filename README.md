@@ -8,10 +8,11 @@ You give it a set of log files that are still being written. It answers
 "how many records are there at each level", and it does so without keeping the
 text of the log in memory. Drawing the rows is yours.
 
-**Status: the index works; nothing above it exists yet.** The line index and
-the sources it reads from are written, tested and measured. Formats, views,
-filters, the session interface and the Qt adapter are not, so there is nothing
-to link against yet beyond the `Source` types. See
+**Status: lines, records and text work; nothing above them exists yet.** The
+line index, the sources it reads from, four log formats, the folding of lines
+into records and the cleaning of text are written, tested and measured.
+Views, filters, the session interface and the Qt adapter are not, so there is
+nothing to link against yet beyond the `Source` types. See
 [docs/design.md](docs/design.md) for what is planned and in what order.
 
 ## Why
@@ -26,9 +27,9 @@ itself.
 taildex keeps an index instead: where each line starts, a byte of facts about
 it, and the positions that pass the current filter. The text stays on disk and
 is read a screen at a time. Measured on the same flood, knowing where the
-lines are takes 2.2 bytes a line, is built at about 2.5 GiB a second, and
-finds a line in about 40 nanoseconds. That is the part that exists; timestamps
-and filter positions will add to it. `taildex-bench-index` prints the numbers
+lines are, which begin a record and how severe each is takes 2.2 bytes a
+line, is built at 1.3 to 2.5 GiB a second, and finds a line in about 40
+nanoseconds. That is the part that exists; filter positions will add to it. `taildex-bench-index` prints the numbers
 for your machine, and [docs/design.md](docs/design.md#measured) has the table.
 
 ## Who it is for

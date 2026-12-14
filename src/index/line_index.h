@@ -28,6 +28,21 @@
 // The lines of the first N bytes of a stream are the same however those bytes
 // arrived: all at once or one at a time, with any budget and any chunk size.
 //
+// WHAT A RECORD IS. With a Format (format/format.h) the index also keeps, for
+// every line, whether it begins a record and how severe that record is. A line
+// the format takes for the start of a record begins one. A line it does not
+// carries on the record above it, a stack trace or a message of several
+// lines, and is as severe as that record: it belongs to it. But only a record
+// that a format recognised is carried on, and only for max_record_lines
+// lines. A line with no such record to join is a record by itself, of no
+// level; so a stream that never writes a timestamp is one record a line, and
+// not one record without end. A piece after a cut never begins a record: it
+// is the rest of a line.
+//
+// The format is shown the beginning of a line, at most kClassifyBytes of it,
+// with terminal escape sequences removed. Without a format every line is a
+// record by itself.
+//
 // WHEN THE STREAM IS NOT THE ONE THAT WAS INDEXED, the index starts over from
 // nothing and says so (`started_over`, and Generation() moves). That is when
 // the source's incarnation changed, when the stream is shorter than what was
@@ -49,6 +64,7 @@
 #include <string>
 #include <string_view>
 
+#include "format/format.h"
 #include "index/line_table.h"
 #include "taildex/source.h"
 
@@ -62,12 +78,20 @@ inline constexpr std::size_t kTailBytes = 16;
 // The longest line an index can be told to allow.
 inline constexpr std::uint32_t kMaxLineBytesLimit = 1U << 30;
 
+// How much of a line's beginning a format is shown.
+inline constexpr std::size_t kClassifyBytes = 512;
+
 struct IndexOptions {
     // The longest a line may be before it is cut. From 1 to
     // kMaxLineBytesLimit; anything else is brought into that range.
     std::uint32_t max_line_bytes = 32 * 1024;
     // How much is asked of the source in one read. At least 1.
     std::size_t read_chunk_bytes = 256 * 1024;
+    // What reads the lines, borrowed for as long as the index lives. With
+    // none, every line is a record by itself and has no level.
+    const format::Format* format = nullptr;
+    // How many lines a record may have, its first included. At least 1.
+    std::uint32_t max_record_lines = 256;
 };
 
 // One line: where its bytes are. The terminator is not among them.
@@ -77,6 +101,10 @@ struct LineSpan {
     // The line was cut at max_line_bytes and the next line carries on from
     // its last byte, with no terminator between them.
     bool cut = false;
+    // The line is the first of its record.
+    bool starts_record = false;
+    // How severe its record is.
+    format::Level level = format::Level::kNone;
 };
 
 // What one Advance() did.
@@ -140,6 +168,15 @@ class LineIndex {
     [[nodiscard]] std::string ReadUpTo(std::uint64_t end, std::size_t budget_bytes);
     void Scan(std::string_view bytes);
     void RememberEnds(std::string_view bytes);
+    // The beginning of the line still open, of which `known_bytes` have been
+    // seen; `bytes` are the ones being scanned.
+    [[nodiscard]] std::string_view OpenLineHead(std::string_view bytes, std::uint64_t known_bytes);
+    void RememberOpenLine(std::string_view bytes);
+    // The line still open ends here: `stride` bytes to the next line.
+    void AddLine(std::uint32_t stride, std::uint8_t flags, std::string_view head);
+    // The record flags of the line that begins with `head`, which also moves
+    // the record being followed on by that line.
+    [[nodiscard]] std::uint8_t FoldIntoRecord(std::string_view head);
 
     Source& source_;
     IndexOptions options_;
@@ -153,6 +190,17 @@ class LineIndex {
     std::string tail_;
     std::uint64_t seen_incarnation_ = 0;
     std::uint64_t generation_ = 0;
+
+    // The beginning of the open line as far as earlier reads held it, at most
+    // kClassifyBytes. Kept only when there is a format to show it to.
+    std::string open_head_;
+    // The open line is the rest of a line that was cut.
+    bool open_line_follows_cut_ = false;
+    // The record the next line may carry on: how many lines it has, whether
+    // a format recognised its first line, and how severe it is.
+    std::uint32_t record_lines_ = 0;
+    bool record_recognised_ = false;
+    format::Level record_level_ = format::Level::kNone;
 };
 
 }  // namespace taildex::index

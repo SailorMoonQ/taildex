@@ -23,12 +23,17 @@ endif()
 include(Catch)
 
 add_executable(taildex_tests
+    clean_test.cpp
     file_source_test.cpp
+    format_test.cpp
     line_index_property_test.cpp
     line_index_test.cpp
     line_table_test.cpp
+    line_text_test.cpp
     memory_source_test.cpp
+    record_test.cpp
     synthetic_log_test.cpp
+    timestamp_test.cpp
     version_test.cpp)
 
 # One test starts a thread, to be a writer waiting on a FIFO.

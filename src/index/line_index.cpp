@@ -9,6 +9,9 @@
 #include <string>
 #include <string_view>
 
+#include "format/format.h"
+#include "text/clean.h"
+
 namespace taildex::index {
 namespace {
 
@@ -16,10 +19,23 @@ namespace {
 constexpr std::uint8_t kCutFlag = 1U << 0;
 // The line ends in "\r\n": the '\r' is in its stride and not in its span.
 constexpr std::uint8_t kCarriageReturnFlag = 1U << 1;
+constexpr std::uint8_t kRecordStartFlag = 1U << 2;
+// Three bits of level above those.
+constexpr int kLevelShift = 3;
+constexpr std::uint8_t kLevelMask = 0x7;
+
+std::uint8_t LevelBits(format::Level level) {
+    return static_cast<std::uint8_t>(static_cast<std::uint8_t>(level) << kLevelShift);
+}
+
+format::Level LevelIn(std::uint8_t flags) {
+    return static_cast<format::Level>((flags >> kLevelShift) & kLevelMask);
+}
 
 IndexOptions Normalized(IndexOptions options) {
     options.max_line_bytes = std::clamp(options.max_line_bytes, std::uint32_t{1}, kMaxLineBytesLimit);
     options.read_chunk_bytes = std::max(options.read_chunk_bytes, std::size_t{1});
+    options.max_record_lines = std::max(options.max_record_lines, std::uint32_t{1});
     return options;
 }
 
@@ -86,6 +102,8 @@ LineSpan LineIndex::Line(std::uint64_t line) const {
     span.offset = entry.offset;
     span.length = entry.stride - (cut ? 0U : 1U) - (carriage_return ? 1U : 0U);
     span.cut = cut;
+    span.starts_record = (entry.flags & kRecordStartFlag) != 0;
+    span.level = LevelIn(entry.flags);
     return span;
 }
 
@@ -94,7 +112,7 @@ std::uint64_t LineIndex::Generation() const { return generation_; }
 std::uint64_t LineIndex::ScannedBytes() const { return scanned_; }
 
 std::size_t LineIndex::MemoryBytes() const {
-    return table_.MemoryBytes() + head_.capacity() + tail_.capacity();
+    return table_.MemoryBytes() + head_.capacity() + tail_.capacity() + open_head_.capacity();
 }
 
 bool LineIndex::HasRead() const { return scanned_ > 0; }
@@ -104,6 +122,11 @@ void LineIndex::StartOver() {
     scanned_ = 0;
     head_.clear();
     tail_.clear();
+    open_head_.clear();
+    open_line_follows_cut_ = false;
+    record_lines_ = 0;
+    record_recognised_ = false;
+    record_level_ = format::Level::kNone;
     ++generation_;
 }
 
@@ -184,7 +207,9 @@ void LineIndex::Scan(std::string_view bytes) {
         // From the open line's start up to here there is no '\n'. Whatever of
         // that is more than a line may hold is cut off the front of it.
         const std::uint64_t run_end = first + newline;
-        while (run_end - table_.EndOffset() > longest) table_.Append(longest, kCutFlag);
+        while (run_end - table_.EndOffset() > longest) {
+            AddLine(longest, kCutFlag, OpenLineHead(bytes, longest));
+        }
 
         if (found == nullptr) break;
 
@@ -195,14 +220,83 @@ void LineIndex::Scan(std::string_view bytes) {
         const char before = newline > 0 ? bytes[newline - 1] : (tail_.empty() ? '\0' : tail_.back());
         const bool carriage_return = before == '\r';
 
-        table_.Append(
+        AddLine(
             static_cast<std::uint32_t>(line_bytes + 1),
-            carriage_return ? kCarriageReturnFlag : std::uint8_t{0});
+            carriage_return ? kCarriageReturnFlag : std::uint8_t{0},
+            OpenLineHead(bytes, line_bytes - (carriage_return ? 1 : 0)));
         position = newline + 1;
     }
 
+    RememberOpenLine(bytes);
     scanned_ = first + bytes.size();
     RememberEnds(bytes);
+}
+
+std::string_view LineIndex::OpenLineHead(std::string_view bytes, std::uint64_t known_bytes) {
+    if (options_.format == nullptr) return {};
+
+    const auto wanted = static_cast<std::size_t>(std::min<std::uint64_t>(known_bytes, kClassifyBytes));
+    const std::uint64_t line_start = table_.EndOffset();
+    if (line_start >= scanned_) return bytes.substr(static_cast<std::size_t>(line_start - scanned_), wanted);
+
+    // The line began in an earlier read. What that read held of its beginning
+    // was kept, and these bytes carry straight on from there.
+    if (open_head_.size() < wanted) open_head_.append(bytes.substr(0, wanted - open_head_.size()));
+    return std::string_view(open_head_).substr(0, wanted);
+}
+
+void LineIndex::RememberOpenLine(std::string_view bytes) {
+    if (options_.format == nullptr) return;
+
+    const std::uint64_t line_start = table_.EndOffset();
+    if (line_start >= scanned_) {
+        const std::string_view open = bytes.substr(static_cast<std::size_t>(line_start - scanned_));
+        open_head_.assign(open.substr(0, kClassifyBytes));
+        return;
+    }
+
+    if (open_head_.size() < kClassifyBytes) open_head_.append(bytes.substr(0, kClassifyBytes - open_head_.size()));
+}
+
+void LineIndex::AddLine(std::uint32_t stride, std::uint8_t flags, std::string_view head) {
+    // `head` may point into open_head_, so it is read before that is cleared.
+    const std::uint8_t record_flags = FoldIntoRecord(head);
+
+    table_.Append(stride, static_cast<std::uint8_t>(flags | record_flags));
+    open_line_follows_cut_ = (flags & kCutFlag) != 0;
+    open_head_.clear();
+}
+
+std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
+    // The rest of a cut line belongs to whatever record the line does.
+    if (open_line_follows_cut_) {
+        ++record_lines_;
+        return LevelBits(record_level_);
+    }
+
+    format::ParsedLine parsed;
+    if (options_.format != nullptr) {
+        const bool has_escape = head.find(text::kEscape) != std::string_view::npos;
+        parsed = has_escape ? options_.format->Parse(text::StripEscapes(head)) : options_.format->Parse(head);
+    }
+
+    if (parsed.starts_record) {
+        record_lines_ = 1;
+        record_recognised_ = true;
+        record_level_ = parsed.level;
+        return static_cast<std::uint8_t>(kRecordStartFlag | LevelBits(record_level_));
+    }
+
+    if (record_recognised_ && record_lines_ < options_.max_record_lines) {
+        ++record_lines_;
+        return LevelBits(record_level_);
+    }
+
+    // Nothing to carry on: a record by itself, which nothing carries on.
+    record_lines_ = 1;
+    record_recognised_ = false;
+    record_level_ = format::Level::kNone;
+    return kRecordStartFlag;
 }
 
 void LineIndex::RememberEnds(std::string_view bytes) {

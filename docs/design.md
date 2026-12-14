@@ -76,8 +76,10 @@ made, so a stream that is merely watched costs a few kilobytes.
 driven: each call reads what is new, up to a budget, and returns. The text is
 not kept. It stores, for every line, the distance to the next line and a byte
 of flags, packed in blocks with the narrowest width that fits; see
-[Measured](#measured). Later phases add to the flag byte (level, first line of
-a record) and keep a timestamp for the first line of each record.
+[Measured](#measured). Given a format, the flag byte also says whether the
+line begins a record and how severe its record is; see
+[Records](#what-a-record-is). No time is kept; whether one should be is an
+open point below.
 
 When the stream is not the one that was indexed, the index starts over and
 says so once: the incarnation changed, the stream is shorter than what was
@@ -96,11 +98,20 @@ length, the end alone missed the rewrite at 8 of 48 alignments; the start and
 the end together missed none. A log that restarts with a different first
 line, which is what cutting a log in place gives, is outside the blind spot.
 
-**Format** reads one line and says whether it starts a record and where its
-timestamp, level, name and message are. A line it does not recognise is all
-message. The formats planned for the first release are rcutils, Python
-`logging`, an ISO timestamp followed by level and name, and spdlog's default
-pattern; a caller can add its own.
+**Format** reads one line and says whether it begins a record, and when, how
+severe, from whom, saying what. It is a pure reading of the text: no state
+between lines. A line it does not recognise is all message and begins no
+record. Four are built in: rcutils' default console format, Python `logging`
+with the format string of its HOWTO, an ISO timestamp followed by a level and
+a name, and spdlog's default pattern. Several can be tried in order, for a
+stream more than one logger writes to. A caller can add its own. The formats
+live under `src/` until the session interface that takes one exists.
+
+Python's and spdlog's timestamps carry no zone: both write the local time of
+the machine they ran on. Their formats are told how far ahead of UTC that
+clock was, by whoever knows; this machine's zone is never consulted, because
+the log may have been written on another. A zone changing in the middle of a
+log is not followed.
 
 **View** is the rows of several streams merged into one sequence, with a
 filter. It holds positions, not lines.
@@ -131,6 +142,47 @@ In bytes; the index knows nothing about characters.
 - The lines of the first N bytes of a stream are the same however those bytes
   arrived: all at once or a byte at a time, with any budget.
 
+## What a record is
+
+A line a format takes for the start of a record begins one. A line it does not
+carries on the record above it, a stack trace or a message of several lines,
+and is as severe as that record, because it belongs to it. Two limits keep
+that from running away:
+
+- Only a record a format recognised is carried on, and only up to a number of
+  lines (256 unless told otherwise). A line with no such record to join is a
+  record by itself, of no level. So a stream that never writes a timestamp is
+  one record a line, not one record without end.
+- A piece after a cut never begins a record: it is the rest of a line.
+
+This has a consequence worth saying plainly. Output a program prints with no
+logger, straight after a line a logger wrote, is taken for more of that
+record and is counted at its level. In one stream the two cannot be told
+apart, and a stack trace is the case that must work. In the built-in flood
+every stamped line is followed by a hundred raw ones, so the flood is five
+records a second of 101 lines each; with records limited to 64 lines it would
+be 38 records for each stamped line.
+
+No level is read out of a message. A line saying "error" somewhere is not an
+error, and nothing infers a stack trace from how lines look.
+
+The format is shown the beginning of a line, at most 512 bytes, with terminal
+escape sequences removed. A level that lies past that is not seen.
+
+## Text
+
+A line's text is its bytes with terminal escape sequences removed and
+anything that is not UTF-8 replaced by U+FFFD, one for each ill-formed
+sequence as the Unicode standard recommends. So what is handed out is always
+well-formed UTF-8 with no ESC in it. Offsets and lengths in the index stay in
+the file's bytes; text is made when a line is fetched.
+
+A cut may fall inside a character, because the index cuts by bytes. The
+character goes whole to the piece it began in, which reads the few bytes it
+lacks from the next piece, and that piece leaves them out: the texts of the
+pieces, one after the other, are the text of the line. An escape sequence a
+cut falls inside is not put back together.
+
 ## Promises
 
 1. One `Poll` reports one summary of what changed, however many lines came in.
@@ -159,6 +211,12 @@ In bytes; the index knows nothing about characters.
 - **Late continuation lines.** A record's continuation may arrive after rows
   of another stream were placed behind the record. Inserting it under its
   record moves row numbers; appending it at the end splits the record.
+- **A time for every record, or none.** The index keeps no time today, and a
+  record's time is read back from its first line. Keeping one costs 4 bytes a
+  record packed: nothing for a flood, whose records are few, and twice the
+  index itself for a log where every line is a record (20 MiB a day on top of
+  10.5). Reading it back costs half a microsecond a record. Merging streams
+  by time, in phase 3, is what will say which.
 - **A bound on the index.** An index that runs for as long as the stream is
   written grows without end: a day of the built-in flood is 90 MiB for one
   stream and a day of the steady log is 11 MiB, for line starts alone, before
@@ -182,7 +240,7 @@ In bytes; the index knows nothing about characters.
 | --- | --- | --- |
 | 0 (done) | Repository, CI, synthetic logs, a baseline benchmark | CI is green on amd64 and arm64 |
 | 1 (done) | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
-| 2 | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
+| 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
 | 3 | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
 | 5 | Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
@@ -221,7 +279,10 @@ after the last long read it has given that back. Measured with 100 streams of
 3,600 lines: 246 KiB a stream just indexed, 9.5 KiB once idle, of which 7.6
 are the index.
 
-- Indexing reads about 2.5 GiB a second, 120 million lines a second.
+- Indexing reads about 2.5 GiB a second, 120 million lines a second, when
+  it only finds lines. With a format reading every line into records it reads
+  1.3 to 1.5 GiB a second: 68 million lines a second of the flood, 20 million
+  of the steady log, whose every line is parsed in full.
 - Finding one line takes about 40 ns: its block's first offset plus up to 255
   strides.
 - Reading the text of a screen of 40 lines takes about 8 microseconds.
@@ -246,5 +307,19 @@ above, so the script steps around it and counts how often it had to: none in
 14,801 advances of random text. The blind spot itself is pinned by a test of
 its own, and so is the rewrite it does not cover.
 
-Each built-in format will have a table of lines and the fields expected from
-them. Benchmarks use `taildex-loggen`; no recorded log is ever checked in.
+Each built-in format is held to a table of lines and what they say. The lines
+were written by the loggers themselves (Python 3.10 `logging`, spdlog 1.9.2,
+rcutils 5.1) running a few made-up messages, and the times expected of them
+are the ones the loggers reported or Python's `datetime` gives: the table does
+not come from the parser it tests, nor from `taildex-loggen`, which was
+written from the same beliefs. What replacing ill-formed UTF-8 should give
+comes from Python's decoder and the Unicode standard's own example.
+
+Which lines begin a record and how severe each is are part of the property
+the index is held to, checked with a format made for the scripts. Two more
+fuzz targets hold the formats (nothing they say lies outside the line) and
+the cleaning (no escape left, well-formed, and unchanged by cleaning again).
+Twenty-three bugs planted in the formats, the timestamps, the cleaning and
+the record folding were each caught by a test.
+
+Benchmarks use `taildex-loggen`; no recorded log is ever checked in.

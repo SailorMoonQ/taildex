@@ -81,10 +81,11 @@ jobs:
         if: matrix.sanitize == ''
         run: scripts/check-consumer.sh build
 
-  # The index held against its text, with libFuzzer writing the scripts. Short
-  # on purpose: it runs on every push, and a longer hunt is run by hand.
+  # libFuzzer writes the inputs: scripts for the index, lines for the formats,
+  # bytes for the text cleaning. Short on purpose: it runs on every push, and
+  # a longer hunt is run by hand.
   fuzz:
-    name: fuzz the index, clang 14
+    name: fuzz, clang 14
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -104,6 +105,10 @@ jobs:
         run: |
           cmake --build build -j "$(nproc)"
 
-      - name: Fuzz for a minute
+      - name: Fuzz each target for twenty seconds
         run: |
-          build/fuzz/taildex-fuzz-index -max_total_time=60 -max_len=4096 -print_final_stats=1
+          for target in index format text; do
+            echo "::group::$target"
+            build/fuzz/taildex-fuzz-$target -max_total_time=20 -max_len=4096 -print_final_stats=1
+            echo "::endgroup::"
+          done

@@ -8,9 +8,13 @@ if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "TAILDEX_BUILD_FUZZ needs Clang: libFuzzer is part of it")
 endif()
 
-add_executable(taildex-fuzz-index
-    index_fuzz.cpp)
+# Each target is one source file that holds its input to a property; see the
+# comment at the top of each.
+foreach(target index format text)
+    add_executable(taildex-fuzz-${target}
+        ${target}_fuzz.cpp)
 
-target_link_libraries(taildex-fuzz-index PRIVATE taildex_test_support)
-target_link_options(taildex-fuzz-index PRIVATE -fsanitize=fuzzer)
-taildex_apply_build_flags(taildex-fuzz-index)
+    target_link_libraries(taildex-fuzz-${target} PRIVATE taildex_test_support)
+    target_link_options(taildex-fuzz-${target} PRIVATE -fsanitize=fuzzer)
+    taildex_apply_build_flags(taildex-fuzz-${target})
+endforeach()

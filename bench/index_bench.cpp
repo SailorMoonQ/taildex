@@ -9,7 +9,10 @@
 // that the text is on disk and not in this process, and then measures one
 // thing:
 //
-//   packed   taildex's index: strides in blocks, about two bytes a line
+//   packed   taildex's index: strides in blocks, about two bytes a line;
+//            then the same with a format reading every line into records,
+//            and what keeping a time for every record would cost against
+//            reading it back from the line
 //   plain    an eight-byte offset and a flag byte for every line, in two
 //            std::vector, which is what the packing is compared with
 //   streams  what a stream costs before its first line: many small logs, each
@@ -28,6 +31,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -36,10 +40,12 @@
 #include <system_error>
 #include <vector>
 
+#include "format/format.h"
 #include "index/line_index.h"
 #include "synth/synthetic_log.h"
 #include "taildex/file_source.h"
 #include "taildex/source.h"
+#include "text/line_text.h"
 
 namespace {
 
@@ -194,7 +200,7 @@ int MeasurePacked(const LogFile& flood, double lines_per_second) {
         return kExitFailed;
     }
 
-    std::printf("indexing                   %8.1f MiB/s  %6.1f million lines/s\n",
+    std::printf("indexing, lines only       %8.1f MiB/s  %6.1f million lines/s\n",
                 static_cast<double>(flood.Bytes()) / kBytesPerMebibyte / indexing_seconds,
                 static_cast<double>(flood.Lines()) / 1e6 / indexing_seconds);
     PrintMemory("packed, by its own count", index.MemoryBytes(), flood.Lines(), lines_per_second);
@@ -252,6 +258,80 @@ int MeasurePlain(const LogFile& flood, double lines_per_second) {
                 flood.Lines(),
                 lines_per_second);
     PrintMemory("plain, resident", resident_after - resident_before, flood.Lines(), lines_per_second);
+    return 0;
+}
+
+// What the times of `times.size()` records take when kept in blocks of 256:
+// the first whole, and after it the distance from each to the next in the
+// fewest bytes that hold the longest distance of the block.
+std::size_t PackedTimeBytes(const std::vector<std::int64_t>& times) {
+    constexpr std::size_t kBlock = 256;
+
+    std::size_t bytes = 0;
+    for (std::size_t begin = 0; begin < times.size(); begin += kBlock) {
+        const std::size_t end = std::min(begin + kBlock, times.size());
+
+        std::uint64_t longest = 0;
+        for (std::size_t i = begin + 1; i < end; ++i) {
+            const std::int64_t distance = times[i] - times[i - 1];
+            longest = std::max(longest, static_cast<std::uint64_t>(distance < 0 ? -distance : distance) * 2);
+        }
+
+        std::size_t width = 8;
+        if (longest <= 0xFF) width = 1;
+        else if (longest <= 0xFFFF) width = 2;
+        else if (longest <= 0xFFFF'FFFF) width = 4;
+
+        bytes += sizeof(std::int64_t) + (end - begin - 1) * width;
+    }
+
+    return bytes;
+}
+
+// The same log indexed with a format reading every line, and the two ways of
+// knowing when a record was written.
+int MeasureRecords(const LogFile& log, double lines_per_second) {
+    using namespace std::chrono_literals;
+    const std::unique_ptr<taildex::format::Format> format = taildex::format::PythonLoggingFormat(0s);
+
+    FileSource source(log.Path());
+    taildex::index::IndexOptions options;
+    options.format = format.get();
+    LineIndex index(source, options);
+
+    const Clock::time_point started = Clock::now();
+    while (!index.Advance(kAdvanceBudgetBytes).caught_up) {
+    }
+    const double indexing_seconds = SecondsSince(started);
+    std::printf("indexing, with records     %8.1f MiB/s  %6.1f million lines/s  (Python logging's format)\n",
+                static_cast<double>(log.Bytes()) / kBytesPerMebibyte / indexing_seconds,
+                static_cast<double>(log.Lines()) / 1e6 / indexing_seconds);
+
+    // Every record's time, read back from its first line.
+    std::vector<std::int64_t> times;
+    const Clock::time_point reading_started = Clock::now();
+    for (std::uint64_t line = 0; line < index.LineCount(); ++line) {
+        if (!index.Line(line).starts_record) continue;
+
+        const taildex::text::LineText text = taildex::text::ReadLineText(source, index, line);
+        const taildex::format::ParsedLine parsed = format->Parse(text.text);
+        if (parsed.time_nanos) times.push_back(*parsed.time_nanos);
+    }
+    const double reading_seconds = SecondsSince(reading_started);
+    if (times.empty()) return 0;
+
+    const double records = static_cast<double>(times.size());
+    const double records_per_day = records / static_cast<double>(log.Lines()) * lines_per_second * kSecondsPerDay;
+    const double plain = sizeof(std::int64_t);
+    const double packed = static_cast<double>(PackedTimeBytes(times)) / records;
+    std::printf("records with a time        %8.0f  (%.1f lines a record)\n", records,
+                static_cast<double>(log.Lines()) / records);
+    std::printf("a time a record, plain     %8.2f bytes/record  %8.1f MiB for a day of this log\n", plain,
+                plain * records_per_day / kBytesPerMebibyte);
+    std::printf("a time a record, packed    %8.2f bytes/record  %8.1f MiB for a day of this log\n", packed,
+                packed * records_per_day / kBytesPerMebibyte);
+    std::printf("reading a time back from its line instead: %.0f ns a record\n",
+                reading_seconds * 1e9 / records);
     return 0;
 }
 
@@ -329,5 +409,8 @@ int main(int argc, char** argv) {
                 static_cast<unsigned long long>(flood.Lines()),
                 lines_per_second);
 
-    return way == "packed" ? MeasurePacked(flood, lines_per_second) : MeasurePlain(flood, lines_per_second);
+    if (way == "plain") return MeasurePlain(flood, lines_per_second);
+
+    const int packed = MeasurePacked(flood, lines_per_second);
+    return packed != 0 ? packed : MeasureRecords(flood, lines_per_second);
 }

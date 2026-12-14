@@ -11,6 +11,11 @@ For everyone who works in this repository, people and AI agents alike.
 - **No recorded logs, and nothing that names a real product, device, host or
   person.** Test and benchmark input comes from `taildex-loggen`. A new shape
   is described in the abstract; it is never fitted to a log somebody recorded.
+- **What a format is tested against comes from its logger, not from us.** A
+  line in a format's table was written by the real logger running made-up
+  messages, and the file says which logger and which version. A line
+  `taildex-loggen` wrote proves nothing about a format: both were written from
+  the same beliefs.
 - **GPL-licensed log viewers are not read to write this.** taildex is
   Apache-2.0 and its designs are worked out here.
 - A third-party dependency is a decision for the owner, not a convenience.
