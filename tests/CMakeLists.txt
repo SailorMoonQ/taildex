@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The taildex Authors
 
+# Catch2 is built here when it is fetched, and it must be built as C++17 like
+# the tests: only then does it know how to print a std::string_view, and a
+# compiler whose own default is older (Clang 14) would leave that out and the
+# tests would not link.
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 # Catch2 v3: an installed one when there is one, otherwise fetched at a pinned
 # tag. Only the tests need it, so a project that pulls taildex in never does.
 find_package(Catch2 3 QUIET)
