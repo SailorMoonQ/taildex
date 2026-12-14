@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The taildex Authors
+
+# Catch2 v3: an installed one when there is one, otherwise fetched at a pinned
+# tag. Only the tests need it, so a project that pulls taildex in never does.
+find_package(Catch2 3 QUIET)
+if(NOT Catch2_FOUND)
+    include(FetchContent)
+    FetchContent_Declare(Catch2
+        GIT_REPOSITORY https://github.com/catchorg/Catch2.git
+        GIT_TAG v3.7.1
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(Catch2)
+    list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
+
+    # Our warnings are for our code: Catch2's headers are system headers here.
+    foreach(catch_target Catch2 Catch2WithMain)
+        get_target_property(catch_includes ${catch_target} INTERFACE_INCLUDE_DIRECTORIES)
+        set_target_properties(${catch_target} PROPERTIES
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${catch_includes}")
+    endforeach()
+endif()
+include(Catch)
+
+add_executable(taildex_tests
+    synthetic_log_test.cpp
+    version_test.cpp)
+
+target_link_libraries(taildex_tests PRIVATE
+    taildex::taildex
+    taildex_synth
+    Catch2::Catch2WithMain)
+taildex_apply_build_flags(taildex_tests)
+
+catch_discover_tests(taildex_tests)
+
+# The command line of taildex-loggen, driven as a user drives it.
+if(TAILDEX_BUILD_TOOLS)
+    add_test(NAME loggen_cli
+        COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/loggen_cli_test.sh $<TARGET_FILE:taildex-loggen>)
+endif()

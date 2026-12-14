@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The taildex Authors
+
+cmake_minimum_required(VERSION 3.22)
+
+project(taildex
+    VERSION 0.0.0
+    DESCRIPTION "Headless engine for viewing large, growing log files"
+    LANGUAGES CXX)
+
+# Everything but the library itself is for people working on taildex, so it is
+# off when another project pulls this one in with add_subdirectory().
+option(TAILDEX_BUILD_TESTS "Build the tests (fetches Catch2 v3 when none is installed)" ${PROJECT_IS_TOP_LEVEL})
+option(TAILDEX_BUILD_TOOLS "Build the developer tools (taildex-loggen)" ${PROJECT_IS_TOP_LEVEL})
+option(TAILDEX_BUILD_BENCH "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
+option(TAILDEX_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
+option(TAILDEX_INSTALL "Generate the install rules and the CMake package" ${PROJECT_IS_TOP_LEVEL})
+set(TAILDEX_SANITIZE "" CACHE STRING "Sanitizers for every taildex target, e.g. address,undefined")
+
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(cmake/TaildexBuildFlags.cmake)
+
+# ------------------------------------------------------------------ the library
+
+add_library(taildex STATIC
+    src/version.cpp)
+add_library(taildex::taildex ALIAS taildex)
+
+target_compile_features(taildex PUBLIC cxx_std_17)
+target_include_directories(taildex PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+target_compile_definitions(taildex PRIVATE TAILDEX_VERSION="${PROJECT_VERSION}")
+taildex_apply_build_flags(taildex)
+
+# ------------------------------------------------------ developer-only targets
+
+if(TAILDEX_BUILD_TESTS OR TAILDEX_BUILD_TOOLS OR TAILDEX_BUILD_BENCH)
+    add_subdirectory(synth)
+endif()
+
+if(TAILDEX_BUILD_TOOLS)
+    add_subdirectory(tools/loggen)
+endif()
+
+if(TAILDEX_BUILD_BENCH)
+    add_subdirectory(bench)
+endif()
+
+if(TAILDEX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+# ---------------------------------------------------------------------- install
+
+if(TAILDEX_INSTALL)
+    include(GNUInstallDirs)
+    include(CMakePackageConfigHelpers)
+
+    set(TAILDEX_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/taildex)
+
+    install(TARGETS taildex
+        EXPORT taildexTargets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(DIRECTORY include/taildex
+        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT taildexTargets
+        NAMESPACE taildex::
+        DESTINATION ${TAILDEX_CMAKE_DIR})
+
+    configure_package_config_file(
+        cmake/taildexConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/taildexConfig.cmake
+        INSTALL_DESTINATION ${TAILDEX_CMAKE_DIR})
+    # 0.x makes no compatibility promise between minor versions.
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/taildexConfigVersion.cmake
+        COMPATIBILITY SameMinorVersion)
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/taildexConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/taildexConfigVersion.cmake
+        DESTINATION ${TAILDEX_CMAKE_DIR})
+endif()

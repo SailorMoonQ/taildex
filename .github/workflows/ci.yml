@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright The taildex Authors
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The floor: Ubuntu 22.04's own compiler and its own CMake (3.22).
+          - name: amd64, gcc 11, cmake 3.22
+            os: ubuntu-22.04
+            cxx: g++-11
+            build_type: Release
+            sanitize: ""
+            cmake: /usr/bin/cmake
+          - name: amd64, clang 14
+            os: ubuntu-22.04
+            cxx: clang++-14
+            build_type: Release
+            sanitize: ""
+            cmake: cmake
+          - name: amd64, gcc 11, asan + ubsan
+            os: ubuntu-22.04
+            cxx: g++-11
+            build_type: Debug
+            sanitize: address,undefined
+            cmake: cmake
+          - name: arm64, gcc 11
+            os: ubuntu-22.04-arm
+            cxx: g++-11
+            build_type: Release
+            sanitize: ""
+            cmake: cmake
+    env:
+      CMAKE: ${{ matrix.cmake }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the oldest supported CMake
+        if: matrix.cmake == '/usr/bin/cmake'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake
+          /usr/bin/cmake --version
+
+      - name: Configure
+        run: >
+          "$CMAKE" -S . -B build
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DTAILDEX_SANITIZE=${{ matrix.sanitize }}
+
+      - name: Build
+        run: |
+          "$CMAKE" --build build -j "$(nproc)"
+
+      - name: Test
+        run: |
+          "$(dirname "$(command -v "$CMAKE")")/ctest" --test-dir build --output-on-failure -j "$(nproc)"
+
+      # A sanitized static library needs a sanitized consumer, so this runs on
+      # the plain builds.
+      - name: Build a consumer both ways, installed and add_subdirectory
+        if: matrix.sanitize == ''
+        run: scripts/check-consumer.sh build

@@ -1,0 +1,77 @@
+# taildex
+
+A headless engine for viewing large, growing log files, with an optional Qt
+adapter on top.
+
+You give it a set of log files that are still being written. It answers
+"what are rows 4,000,000 to 4,000,040", "how many rows pass this filter" and
+"how many records are there at each level", and it does so without keeping the
+text of the log in memory. Drawing the rows is yours.
+
+**Status: early skeleton.** The repository builds, tests and installs, and it
+has the synthetic log generator the engine will be tested and measured
+against. The engine itself is not written yet. See [docs/design.md](docs/design.md)
+for what is planned and in what order.
+
+## Why
+
+A log viewer that holds every line it has read pays for the whole log in
+memory, and a process that prints in a tight loop makes that log arbitrarily
+large. Run `taildex-bench-naive` to see the cost on your machine: an hour of
+the built-in flood is 1.8 million short lines, and keeping each one as a
+`std::string` holds about 56 bytes a line, two and a half times the text
+itself.
+
+taildex keeps an index instead: where each line starts, a byte of facts about
+it, and the positions that pass the current filter. The text stays on disk and
+is read a screen at a time.
+
+## Who it is for
+
+People who need a log page inside their own product: a device or robot
+console, an operations tool, an IDE panel. It is a library, not an
+application. If you want a program to open a log file with, use one of the
+many good viewers that already exist.
+
+## Two layers
+
+- **core**: C++17, standard library only, no threads of its own, no clock, no
+  output. You call it; it never calls you back from somewhere else.
+- **Qt adapter** (planned, optional): a `QAbstractListModel` over a core view,
+  and the timer that drives it, for a Qt Quick `ListView` of rows that are all
+  one height.
+
+## Building
+
+Needs CMake 3.22 or newer and a C++17 compiler (GCC 11 and Clang 14 are what
+CI uses), on Linux.
+
+```sh
+cmake --preset ci
+cmake --build --preset ci
+ctest --preset ci
+```
+
+`--preset dev` is a Debug build with AddressSanitizer and UBSan.
+
+To use it from another CMake project, either install it and
+`find_package(taildex)`, or add this directory with `add_subdirectory()`.
+Both give you the `taildex::taildex` target. Tests, tools and benchmarks are
+only built when taildex is the top-level project.
+
+## Synthetic logs
+
+No recorded log is checked in. `taildex-loggen` writes one from a seed, and
+the same options give the same bytes on every machine:
+
+```sh
+build/ci/tools/loggen/taildex-loggen --shape flood --seconds 3600 > flood.log
+build/ci/tools/loggen/taildex-loggen --format spdlog --seconds 10
+```
+
+`--help` lists the shapes and the four line formats (rcutils, Python
+`logging`, ISO timestamp with level and name, spdlog).
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
