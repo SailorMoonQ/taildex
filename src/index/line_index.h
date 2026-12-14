@@ -63,6 +63,7 @@
 //
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -111,6 +112,17 @@ struct LineSpan {
     format::Level level = format::Level::kNone;
 };
 
+// Told of every record the index sees begin, as it sees it: which line, and
+// the time its format read off that line, if it read one. The index keeps no
+// times; this is the one moment they are known without reading the line
+// again.
+class RecordSink {
+ public:
+    virtual ~RecordSink() = default;
+
+    virtual void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) = 0;
+};
+
 // What one Advance() did.
 struct Advanced {
     // How many lines there are now that there were not before. After starting
@@ -135,6 +147,14 @@ class LineIndex {
     // Look at the source and read up to `budget_bytes` of what it holds that
     // has not been read. A budget of zero only looks.
     Advanced Advance(std::size_t budget_bytes);
+
+    // The same, telling `records` of every record that begins among the lines
+    // this call adds, in order.
+    Advanced Advance(std::size_t budget_bytes, RecordSink& records);
+
+    // Forget everything and read the stream again from its start, as if it
+    // had been found to be another stream. Generation() moves.
+    void Restart();
 
     [[nodiscard]] std::uint64_t LineCount() const;
 
@@ -205,6 +225,8 @@ class LineIndex {
     std::uint32_t record_lines_ = 0;
     bool record_recognised_ = false;
     format::Level record_level_ = format::Level::kNone;
+    // Who is told of new records during the Advance() that is running.
+    RecordSink* record_sink_ = nullptr;
 };
 
 }  // namespace taildex::index

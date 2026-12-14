@@ -113,18 +113,51 @@ clock was, by whoever knows; this machine's zone is never consulted, because
 the log may have been written on another. A zone changing in the middle of a
 log is not followed.
 
-**View** is the rows of several streams merged into one sequence, with a
-filter. It holds positions, not lines.
+**View** is the rows of several streams put in one order, with a filter. It
+holds positions, not lines: which line of which stream each row is, kept as
+runs of consecutive lines of one stream, so a view of one stream costs
+nothing on top of its index however long the stream grows. Today a view is of
+one stream; merging several by time and filtering are the next steps.
 
 **Session** is what a caller uses: add a stream, call `Poll` on every tick,
 ask for rows by number. Index encoding, truncation, merging and incremental
-filtering sit behind it.
+filtering sit behind it. It lives under `src/` until its shape has met the Qt
+adapter.
 
-**Qt adapter** translates what one `Poll` changed into as few model signals as
-possible: rows appended at the end, rows dropped at the start, rows that grew
-in the middle. Only a change of filter is a reset, because a reset throws
-away the scroll position and the selection. It fetches text only for the rows
-a view asks for.
+**Qt adapter** turns the difference between two states of a view into model
+signals: rows inserted at the end, rows removed at the start, or a reset. It
+fetches text only for the rows a list asks for. Whether the list sticks to
+its last row is its own business, not the view's.
+
+## A view only changes at its ends
+
+Rows arrive at the end of a view and are never put between rows or moved. So
+within a **generation** a row number names the same line for good, and where
+a view stands is three numbers: its generation, its first row and its end
+row. What has changed since somebody last looked is the difference between
+two such states:
+
+| | |
+| --- | --- |
+| another generation | forget every row; the view starts again |
+| a larger end row | the rows in between were added at the end |
+| a larger first row | the rows before it are gone |
+
+Nothing is kept for whoever is looking. Any number of them can look at one
+view, each at its own pace, in the same process or across a wire, and one
+that goes away leaves nothing behind. Every answer says which generation it
+is of, so one that arrives late is known for what it is, and rows asked for
+by a generation that is gone are not given.
+
+Everything that would change a view in the middle starts a new generation
+instead: the view empties and fills again. Today that is one thing, a stream
+found to be another stream than the one that was read. Nothing removes rows
+from the start yet; the number is there so that nothing has to change when
+something does.
+
+A Qt list model that knows nothing but these states passes Qt's own checker
+of item models, through growth, truncation and replacement, and a flood sends
+it one insertion a poll however many lines the poll brought.
 
 ## What a line is
 
@@ -210,25 +243,12 @@ cut falls inside is not put back together.
 
 - **Order across streams.** Content already on disk should be merged by
   timestamp so that the result does not depend on how indexing was sliced into
-  `Poll` calls. At the live edge, rows already handed out must not be
-  reordered by a late timestamp. How the two meet is not settled.
-- **Late continuation lines.** A record's continuation may arrive after rows
-  of another stream were placed behind the record. Inserting it under its
-  record moves row numbers; appending it at the end splits the record.
-- **A time for every record, or none.** The index keeps no time today, and a
-  record's time is read back from its first line. Keeping one costs 4 bytes a
-  record packed: nothing for a flood, whose records are few, and twice the
-  index itself for a log where every line is a record (20 MiB a day on top of
-  10.5). Reading it back costs half a microsecond a record. Merging streams
-  by time, in phase 3, is what will say which.
-- **A bound on the index.** An index that runs for as long as the stream is
-  written grows without end: a day of the built-in flood is 90 MiB for one
-  stream and a day of the steady log is 11 MiB, for line starts alone, before
-  the timestamps and filter positions later phases add. Three ways to bound it
-  are on the table: forget the oldest lines,
-  index only while somebody is looking, or keep only every 64th line start and
-  find the rest by reading forward (measured below: about half the memory, and
-  a read on every lookup). To be settled with the view, in phase 3.
+  `Poll` calls. At the live edge, rows already handed out are not reordered
+  by a late timestamp. How the two meet is the next piece of work.
+- **Rows of a record that come late.** When several streams share a view, a
+  record's last lines may be read after rows of another stream were placed
+  behind it. A view only changes at its ends, so they will go to the end, as
+  rows that carry on a record that is no longer just above them.
 
 ## Settled
 
@@ -237,6 +257,23 @@ cut falls inside is not put back together.
   caller owns. So the Qt adapter talks to a view through an asynchronous seam
   and takes rows that arrive later; a view inside the same process answers at
   once through the same seam. Sources stay local and synchronous.
+- **No time is kept for a record.** The index is told every record's time at
+  the one moment it is known, as the line is read, and hands it on to
+  whoever merges; keeping it would cost twice the index for a log where every
+  line is a record (4 bytes a record packed, 20 MiB a day on top of 10.5).
+  Whatever needs the times again reads the streams again.
+- **The index is bounded by how long somebody looks.** An index that runs for
+  as long as its stream is written grows without end: 90 MiB for a day of the
+  built-in flood. Forgetting the oldest lines would lose the beginning of a
+  long run, which is the part most often wanted. So nothing is forgotten, and
+  what bounds the memory is the life of the session: make one when somebody
+  starts to look, drop it when they stop. That is paid for when a log is
+  opened, and opening is fast: a day of the flood, 924 MiB, is in the view 0.7
+  seconds after the session was made, 1.0 when the file had been dropped from
+  the page cache first, and the first screen can be read after 1 to 4
+  milliseconds (one desktop, NVMe; a slower disk is that much slower). Keeping
+  only every 64th line start is still there to halve the memory if that is
+  ever needed.
 
 ## Order of work
 
@@ -245,7 +282,7 @@ cut falls inside is not put back together.
 | 0 (done) | Repository, CI, synthetic logs, a baseline benchmark | CI is green on amd64 and arm64 |
 | 1 (done) | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
 | 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
-| 3 | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
+| 3 (half done) | View over one stream, follow, the change summary (done); then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
 | 5 | Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
 | 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |

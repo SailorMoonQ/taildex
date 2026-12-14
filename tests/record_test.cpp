@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,7 @@ using taildex::format::Level;
 using taildex::index::IndexOptions;
 using taildex::index::LineIndex;
 using taildex::index::LineSpan;
+using taildex::index::RecordSink;
 
 namespace {
 
@@ -79,6 +81,18 @@ class OneByteSource final : public taildex::Source {
     MemorySource inner_;
 };
 
+// Keeps what it is told.
+class ToldRecords final : public RecordSink {
+ public:
+    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) override {
+        lines.push_back(line);
+        times.push_back(time_nanos);
+    }
+
+    std::vector<std::uint64_t> lines;
+    std::vector<std::optional<std::int64_t>> times;
+};
+
 const std::string kErrorWithTraceback =
     "2026-12-14 07:40:29,782 - planner.route - INFO - frame queue depth 3\n"
     "2026-12-14 07:40:29,782 - planner.route - ERROR - lookup failed\n"
@@ -110,6 +124,54 @@ TEST_CASE("a traceback belongs to the record above it and is as severe") {
     CHECK(RecordsOf(index) == "BB----B");
     CHECK(LevelsOf(index) == std::vector<Level>{Level::kInfo, Level::kError, Level::kError, Level::kError,
                                                 Level::kError, Level::kError, Level::kInfo});
+}
+
+TEST_CASE("whoever asks is told of each record as it begins, with the time its line gave") {
+    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    MemorySource source(kErrorWithTraceback + "under the last record\n");
+    IndexOptions options = With(*format);
+    options.max_record_lines = 3;
+    LineIndex index(source, options);
+    ToldRecords told;
+
+    index.Advance(kNoBudget, told);
+
+    // Lines 0, 1 and 6 are Python's. With records of three lines at most,
+    // lines 4 and 5 of the traceback are records by themselves, with no time.
+    // The last line carries on the record at line 6 and is not told of.
+    const std::optional<std::int64_t> python_time = 1'797'234'029'782'000'000;
+    CHECK(RecordsOf(index) == "BB--BBB-");
+    CHECK(told.lines == std::vector<std::uint64_t>{0, 1, 4, 5, 6});
+    CHECK(told.times == std::vector<std::optional<std::int64_t>>{python_time, python_time, std::nullopt,
+                                                                    std::nullopt, python_time});
+}
+
+TEST_CASE("records are told once each, however the stream is read") {
+    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    MemorySource source(kErrorWithTraceback);
+    LineIndex index(source, With(*format));
+    ToldRecords told;
+
+    while (!index.Advance(7, told).caught_up) {
+    }
+    index.Advance(kNoBudget, told);
+
+    CHECK(told.lines == std::vector<std::uint64_t>{0, 1, 6});
+}
+
+TEST_CASE("records are told only during the call that asked") {
+    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    MemorySource source(kErrorWithTraceback);
+    LineIndex index(source, With(*format));
+    ToldRecords told;
+    index.Advance(kNoBudget, told);
+    const std::size_t told_by_the_first_call = told.lines.size();
+
+    source.Append("2026-12-14 07:40:29,782 - root - INFO - one more\n");
+    index.Advance(kNoBudget);
+
+    CHECK(index.LineCount() == 8);
+    CHECK(told.lines.size() == told_by_the_first_call);
 }
 
 TEST_CASE("the records are the same when the stream comes a byte at a time") {

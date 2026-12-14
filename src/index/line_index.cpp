@@ -45,6 +45,13 @@ IndexOptions Normalized(IndexOptions options) {
 LineIndex::LineIndex(Source& source, const IndexOptions& options)
     : source_(source), options_(Normalized(options)) {}
 
+Advanced LineIndex::Advance(std::size_t budget_bytes, RecordSink& records) {
+    record_sink_ = &records;
+    const Advanced advanced = Advance(budget_bytes);
+    record_sink_ = nullptr;
+    return advanced;
+}
+
 Advanced LineIndex::Advance(std::size_t budget_bytes) {
     Advanced advanced;
 
@@ -89,6 +96,8 @@ Advanced LineIndex::Advance(std::size_t budget_bytes) {
     advanced.caught_up = read_error.empty() && scanned_ == state.size;
     return advanced;
 }
+
+void LineIndex::Restart() { StartOver(); }
 
 std::uint64_t LineIndex::LineCount() const { return table_.Size(); }
 
@@ -282,10 +291,12 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
         parsed = has_escape ? options_.format->Parse(text::StripEscapes(head)) : options_.format->Parse(head);
     }
 
+    // The line being folded is the next the table takes.
     if (parsed.starts_record) {
         record_lines_ = 1;
         record_recognised_ = true;
         record_level_ = parsed.level;
+        if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), parsed.time_nanos);
         return static_cast<std::uint8_t>(kRecordStartFlag | LevelBits(record_level_));
     }
 
@@ -298,6 +309,7 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
     record_lines_ = 1;
     record_recognised_ = false;
     record_level_ = format::Level::kNone;
+    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt);
     return kRecordStartFlag;
 }
 

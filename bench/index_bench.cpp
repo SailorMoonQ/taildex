@@ -3,7 +3,7 @@
 //
 // taildex-bench-index - what indexing a log costs, and what it buys.
 //
-//   taildex-bench-index [packed|plain|streams] [seconds, default 3600] [flood|steady]
+//   taildex-bench-index [packed|plain|streams|open] [seconds, default 3600] [flood|steady]
 //
 // It writes the log to a file of its own under the temporary directory, so
 // that the text is on disk and not in this process, and then measures one
@@ -19,9 +19,16 @@
 //            with a source and an index of its own, once just indexed and
 //            once after an idle look
 //
+//   open     what opening a log through a session costs: how long until the
+//            first screen can be read and until the whole log is in the
+//            view, with the file in the page cache and again after the
+//            kernel was asked to drop it, which is what "index only while
+//            somebody is looking" pays every time somebody starts to look
+//
 // One thing a run, because the resident memory of the second would be
 // measured on a heap the first had already grown.
 //
+#include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -42,6 +49,7 @@
 
 #include "format/format.h"
 #include "index/line_index.h"
+#include "session/session.h"
 #include "synth/synthetic_log.h"
 #include "taildex/file_source.h"
 #include "taildex/source.h"
@@ -373,6 +381,70 @@ int MeasureStreams() {
     return 0;
 }
 
+// Asks the kernel to forget the file's pages, so that the next read of it
+// comes from the disk. False when it could not be asked.
+bool DropFromPageCache(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+
+    // Pages still waiting to be written cannot be dropped.
+    const bool asked = ::fsync(fd) == 0 && ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
+    ::close(fd);
+    return asked;
+}
+
+// Opens `log` through a session and reads it to its end.
+int OpenOnce(const LogFile& log, const char* what) {
+    using namespace std::chrono_literals;
+    constexpr std::size_t kPollBudgetBytes = 1024 * 1024;
+
+    const std::size_t resident_before = ResidentBytes();
+    taildex::session::Session session;
+    taildex::session::StreamOptions options;
+    options.format = taildex::format::PythonLoggingFormat(0s);
+    session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
+
+    const Clock::time_point started = Clock::now();
+    taildex::session::ViewState state = session.Poll(kPollBudgetBytes);
+    const std::size_t first_screen = session.ReadRows(state.generation, 0, kScreenLines).rows.size();
+    const double first_screen_seconds = SecondsSince(started);
+
+    int polls = 1;
+    while (!state.caught_up) {
+        state = session.Poll(kPollBudgetBytes);
+        ++polls;
+    }
+    const double whole_seconds = SecondsSince(started);
+    const std::size_t resident_after = ResidentBytes();
+
+    if (state.end_row != log.Lines() || first_screen == 0) {
+        std::fprintf(stderr, "taildex-bench-index: the view has %llu rows of %llu\n",
+                     static_cast<unsigned long long>(state.end_row),
+                     static_cast<unsigned long long>(log.Lines()));
+        return kExitFailed;
+    }
+
+    std::printf("%-26s first screen after %6.1f ms; whole log after %7.2f s in %d polls of 1 MiB (%.0f MiB/s)\n",
+                what, first_screen_seconds * 1e3, whole_seconds, polls,
+                static_cast<double>(log.Bytes()) / kBytesPerMebibyte / whole_seconds);
+    std::printf("%-26s %8.1f MiB resident, %.2f bytes/row\n", "",
+                static_cast<double>(resident_after - resident_before) / kBytesPerMebibyte,
+                static_cast<double>(resident_after - resident_before) / static_cast<double>(log.Lines()));
+    return 0;
+}
+
+int MeasureOpen(const LogFile& log) {
+    const int warm = OpenOnce(log, "open, file in page cache");
+    if (warm != 0) return warm;
+
+    if (!DropFromPageCache(log.Path())) {
+        std::printf("open, file not in cache    not measured: the kernel could not be asked to drop the file\n");
+        return 0;
+    }
+
+    return OpenOnce(log, "open, file dropped first");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -385,11 +457,11 @@ int main(int argc, char** argv) {
         const std::from_chars_result parsed = std::from_chars(text.data(), end, flood_seconds);
         if (parsed.ec != std::errc() || parsed.ptr != end) flood_seconds = 0;
     }
-    const bool known_way = way == "packed" || way == "plain" || way == "streams";
+    const bool known_way = way == "packed" || way == "plain" || way == "streams" || way == "open";
     const bool known_shape = shape == "flood" || shape == "steady";
     if (argc > 4 || flood_seconds <= 0 || !known_way || !known_shape) {
         std::fprintf(stderr,
-                     "usage: taildex-bench-index [packed|plain|streams] [seconds] [flood|steady]\n");
+                     "usage: taildex-bench-index [packed|plain|streams|open] [seconds] [flood|steady]\n");
         return kExitUsage;
     }
 
@@ -410,6 +482,7 @@ int main(int argc, char** argv) {
                 lines_per_second);
 
     if (way == "plain") return MeasurePlain(flood, lines_per_second);
+    if (way == "open") return MeasureOpen(flood);
 
     const int packed = MeasurePacked(flood, lines_per_second);
     return packed != 0 ? packed : MeasureRecords(flood, lines_per_second);

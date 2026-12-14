@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The taildex Authors
+#pragma once
+//
+// session.h - log streams, and one view of their rows.
+//
+// A session is given streams and is driven: Poll() reads what is new in them,
+// within a budget, and returns. Between polls it answers questions about the
+// view by row number. It starts no thread, reads no clock and prints nothing.
+//
+// THE VIEW ONLY CHANGES AT ITS ENDS. Rows arrive at the end and are never put
+// between rows or moved, so within a GENERATION a row number names the same
+// line for good. Everything that could change a view in the middle starts a
+// new generation instead: the view empties and fills again from the start.
+// Today that is one thing, a stream found to be another stream than the one
+// that was read (cut shorter, replaced, deleted).
+//
+// So where a view stands is three numbers, ViewState, and what has changed
+// since somebody last looked is the difference between two of them:
+//
+//   another generation      forget every row; the view starts again
+//   a larger end_row        the rows in between were added at the end
+//   a larger first_row      the rows before it are gone (nothing removes
+//                           rows yet; the number is here so that nothing
+//                           has to change when something does)
+//
+// Nothing is kept for whoever is looking. Any number of them can look at one
+// view, each at its own pace, in this process or across a wire, and one that
+// goes away leaves nothing behind. An answer says which generation it is of,
+// so one that arrives late is known for what it is. Whether a list sticks to
+// its last row as rows arrive is the business of whoever draws it.
+//
+// ONE STREAM FOR NOW. Putting the rows of several streams in one order by
+// time is the next step; until then a session takes one stream.
+//
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "format/format.h"
+#include "index/line_index.h"
+#include "session/timeline.h"
+#include "taildex/source.h"
+
+namespace taildex::session {
+
+using StreamId = std::uint32_t;
+
+struct StreamOptions {
+    // What reads the stream's lines into records. With none, every line is a
+    // record by itself and has no level, time or name.
+    std::shared_ptr<const format::Format> format;
+    // The longest a line may be before it is cut.
+    std::uint32_t max_line_bytes = 32 * 1024;
+    // How many lines a record may have.
+    std::uint32_t max_record_lines = 256;
+};
+
+// Where a view stands; see the top of this file.
+struct ViewState {
+    std::uint64_t generation = 0;
+    std::uint64_t first_row = 0;
+    std::uint64_t end_row = 0;
+    // Everything the streams held when they were last looked at is in the view.
+    bool caught_up = false;
+};
+
+struct Row {
+    std::uint64_t row = 0;
+    // Which line of which stream it is.
+    StreamId stream = 0;
+    std::uint64_t line = 0;
+    // It is the first row of its record; otherwise it carries one on.
+    bool starts_record = false;
+    // Its line was cut and the next row carries straight on from it.
+    bool cut = false;
+    // How severe its record is.
+    format::Level level = format::Level::kNone;
+    // Its line, with escape sequences removed and well-formed.
+    std::string text;
+    // What its stream's format reads off the text when the row begins a
+    // record: when, from whom, and where in `text` the message begins.
+    std::optional<std::int64_t> time_nanos;
+    std::string name;
+    std::size_t message_offset = 0;
+    // Why, when the text could not be read; the rest is still what the
+    // index knows of the row.
+    std::string error;
+};
+
+struct RowsRead {
+    // The view as it was when the rows were read.
+    ViewState state;
+    // The generation asked for is not the view's any more. No rows: their
+    // numbers would mean other lines.
+    bool stale = false;
+    std::vector<Row> rows;
+};
+
+// The rows of one record.
+struct RecordRows {
+    std::uint64_t first_row = 0;
+    std::uint64_t row_count = 0;
+};
+
+struct StreamState {
+    StreamId id = 0;
+    std::string name;
+    // What its source was when it was last looked at, and why when unreadable.
+    SourceCondition condition = SourceCondition::kAbsent;
+    std::string error;
+    std::uint64_t line_count = 0;
+    bool caught_up = false;
+};
+
+class Session {
+ public:
+    Session();
+    ~Session();
+
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+
+    // Nothing, and the source is dropped, when the session has a stream
+    // already: see ONE STREAM FOR NOW.
+    std::optional<StreamId> AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options);
+
+    // Look at every stream and read up to `budget_bytes` of what is new.
+    ViewState Poll(std::size_t budget_bytes);
+
+    [[nodiscard]] ViewState State() const;
+
+    // Up to `max_rows` rows of generation `generation` from `first_row` on;
+    // fewer when the view ends first.
+    [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);
+
+    // The record `row` is in. Nothing when `generation` is not the view's or
+    // the view has no such row.
+    [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
+
+    [[nodiscard]] std::vector<StreamState> Streams() const;
+
+    // The bytes the session holds on the heap, by its own count.
+    [[nodiscard]] std::size_t MemoryBytes() const;
+
+ private:
+    struct Stream;
+
+    void StartNewGeneration();
+    [[nodiscard]] Row ReadRow(std::uint64_t row);
+
+    std::vector<std::unique_ptr<Stream>> streams_;
+    Timeline timeline_;
+    std::uint64_t generation_ = 1;
+};
+
+}  // namespace taildex::session

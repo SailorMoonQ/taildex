@@ -39,7 +39,9 @@ add_executable(taildex_tests
     line_text_test.cpp
     memory_source_test.cpp
     record_test.cpp
+    session_test.cpp
     synthetic_log_test.cpp
+    timeline_test.cpp
     timestamp_test.cpp
     version_test.cpp)
 
@@ -60,4 +62,8 @@ catch_discover_tests(taildex_tests)
 if(TAILDEX_BUILD_TOOLS)
     add_test(NAME loggen_cli
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/loggen_cli_test.sh $<TARGET_FILE:taildex-loggen>)
+endif()
+
+if(TAILDEX_BUILD_QT_TESTS)
+    add_subdirectory(qt)
 endif()

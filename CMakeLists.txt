@@ -14,6 +14,7 @@ option(TAILDEX_BUILD_TESTS "Build the tests (fetches Catch2 v3 when none is inst
 option(TAILDEX_BUILD_TOOLS "Build the developer tools (taildex-loggen)" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_BENCH "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_FUZZ "Build the libFuzzer targets (needs Clang)" OFF)
+option(TAILDEX_BUILD_QT_TESTS "Build the tests that need QtCore and QtTest" OFF)
 option(TAILDEX_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_INSTALL "Generate the install rules and the CMake package" ${PROJECT_IS_TOP_LEVEL})
 set(TAILDEX_SANITIZE "" CACHE STRING "Sanitizers for every taildex target, e.g. address,undefined")
@@ -31,6 +32,8 @@ add_library(taildex STATIC
     src/index/line_index.cpp
     src/index/line_table.cpp
     src/memory_source.cpp
+    src/session/session.cpp
+    src/session/timeline.cpp
     src/text/clean.cpp
     src/text/line_text.cpp
     src/version.cpp)
