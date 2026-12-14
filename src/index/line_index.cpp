@@ -49,13 +49,13 @@ Advanced LineIndex::Advance(std::size_t budget_bytes) {
             break;
     }
 
-    const TailCheck stream = CheckStream(state);
-    if (stream.verdict == TailVerdict::kUnknown) {
+    const StreamCheck stream = CheckStream(state);
+    if (stream.verdict == StreamVerdict::kUnknown) {
         advanced.condition = SourceCondition::kUnreadable;
         advanced.error = stream.error;
         return advanced;
     }
-    if (stream.verdict == TailVerdict::kChanged) {
+    if (stream.verdict == StreamVerdict::kChanged) {
         StartOver();
         advanced.started_over = true;
     }
@@ -93,55 +93,58 @@ std::uint64_t LineIndex::Generation() const { return generation_; }
 
 std::uint64_t LineIndex::ScannedBytes() const { return scanned_; }
 
-std::size_t LineIndex::MemoryBytes() const { return table_.MemoryBytes() + tail_.capacity(); }
+std::size_t LineIndex::MemoryBytes() const {
+    return table_.MemoryBytes() + head_.capacity() + tail_.capacity();
+}
 
 bool LineIndex::HasRead() const { return scanned_ > 0; }
 
 void LineIndex::StartOver() {
     table_.Clear();
     scanned_ = 0;
+    head_.clear();
     tail_.clear();
     ++generation_;
 }
 
-LineIndex::TailCheck LineIndex::CheckStream(const SourceState& state) {
-    TailCheck check;
+LineIndex::StreamCheck LineIndex::CheckStream(const SourceState& state) {
+    StreamCheck check;
     if (!HasRead()) return check;
 
     // A shorter stream would fail the tail check below too; saying so here
-    // spares the read.
+    // spares the reads.
     if (state.incarnation != seen_incarnation_ || state.size < scanned_) {
-        check.verdict = TailVerdict::kChanged;
+        check.verdict = StreamVerdict::kChanged;
         return check;
     }
 
-    // Only a stream that has more to read is worth the read this costs. One
-    // that is exactly as long as it was is looked at again when it grows.
-    if (state.size == scanned_) return check;
+    // On every look, and not only when the stream has grown: a log cut and
+    // written again to exactly its old length is another stream too.
+    const StreamCheck head = CheckBytes(0, head_);
+    if (head.verdict != StreamVerdict::kSame) return head;
 
-    return CheckTail();
+    return CheckBytes(scanned_ - tail_.size(), tail_);
 }
 
-LineIndex::TailCheck LineIndex::CheckTail() {
-    TailCheck check;
+LineIndex::StreamCheck LineIndex::CheckBytes(std::uint64_t offset, std::string_view expected) {
+    StreamCheck check;
 
-    // A source may hand out less than it was asked for, so the tail is read
-    // until it is all here or the source has no more of it to give.
+    // A source may hand out less than it was asked for, so the bytes are read
+    // until they are all here or the source has no more of them to give.
     std::string there;
-    const std::uint64_t tail_offset = scanned_ - tail_.size();
-    while (there.size() < tail_.size()) {
-        const Chunk chunk = source_.Read(tail_offset + there.size(), tail_.size() - there.size());
+    while (there.size() < expected.size()) {
+        const Chunk chunk = source_.Read(offset + there.size(), expected.size() - there.size());
         if (!chunk.error.empty()) {
-            check.verdict = TailVerdict::kUnknown;
+            check.verdict = StreamVerdict::kUnknown;
             check.error = chunk.error;
             return check;
         }
         if (chunk.bytes.empty()) break;
 
-        there.append(chunk.bytes.substr(0, tail_.size() - there.size()));
+        there.append(chunk.bytes.substr(0, expected.size() - there.size()));
     }
 
-    if (there != tail_) check.verdict = TailVerdict::kChanged;
+    if (there != expected) check.verdict = StreamVerdict::kChanged;
     return check;
 }
 
@@ -199,10 +202,14 @@ void LineIndex::Scan(std::string_view bytes) {
     }
 
     scanned_ = first + bytes.size();
-    RememberTail(bytes);
+    RememberEnds(bytes);
 }
 
-void LineIndex::RememberTail(std::string_view bytes) {
+void LineIndex::RememberEnds(std::string_view bytes) {
+    // Scanning goes front to back, so until the head is full these are the
+    // bytes that come next in it.
+    if (head_.size() < kHeadBytes) head_.append(bytes.substr(0, kHeadBytes - head_.size()));
+
     if (bytes.size() >= kTailBytes) {
         tail_.assign(bytes.substr(bytes.size() - kTailBytes));
         return;

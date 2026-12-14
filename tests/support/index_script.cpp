@@ -28,6 +28,7 @@ using index::LineSpan;
 constexpr std::uint32_t kMaxLineChoices = 12;
 constexpr std::size_t kChunkChoices = 9;
 constexpr std::size_t kAppendChoices = 40;
+constexpr std::size_t kRewriteChoices = 120;
 constexpr std::size_t kBudgetChoices = 40;
 constexpr int kOperationChoices = 8;
 
@@ -84,9 +85,14 @@ class Scenario {
 
     [[nodiscard]] std::size_t TextSize() const { return text_.size(); }
 
+    // How many times the stream was in the index's blind spot.
+    [[nodiscard]] int BlindSpots() const { return blind_spots_; }
+    [[nodiscard]] int Advances() const { return advances_; }
+
     // Advance once and say what is wrong afterwards, or nothing.
     [[nodiscard]] std::string AdvanceAndCheck(std::size_t budget_bytes) {
         MakeAStaleStreamVisible();
+        ++advances_;
 
         const bool expect_start_over = WillStartOver();
         const std::uint64_t lines_before = expect_start_over ? 0 : index_.LineCount();
@@ -137,7 +143,12 @@ class Scenario {
         return options;
     }
 
-    // The bytes the index will compare: the last kTailBytes it read.
+    // The two places the index looks at again: the first kHeadBytes of what
+    // it read, and the last kTailBytes.
+    [[nodiscard]] std::string_view HeadOf(std::string_view text) const {
+        const std::size_t scanned = read_text_.size();
+        return text.substr(0, scanned < index::kHeadBytes ? scanned : index::kHeadBytes);
+    }
     [[nodiscard]] std::string_view TailOf(std::string_view text) const {
         const std::size_t scanned = read_text_.size();
         const std::size_t tail = scanned < index::kTailBytes ? scanned : index::kTailBytes;
@@ -146,28 +157,29 @@ class Scenario {
 
     // What the index is documented to notice, said again here on purpose: the
     // stream is gone, is another incarnation, is shorter than what was read,
-    // or has grown and no longer ends what was read the way it did.
+    // or does not hold what was read at its start or below the read position.
     [[nodiscard]] bool WillStartOver() {
         if (read_text_.empty()) return false;
         if (!present_) return true;
         if (source_.Stat().incarnation != seen_incarnation_) return true;
         if (text_.size() < read_text_.size()) return true;
-        if (text_.size() == read_text_.size()) return false;
 
-        return TailOf(text_) != TailOf(read_text_);
+        return HeadOf(text_) != HeadOf(read_text_) || TailOf(text_) != TailOf(read_text_);
     }
 
-    // THE ONE CASE THE INDEX IS DOCUMENTED NOT TO CATCH: the stream was cut
-    // and written again, and where the index looks its bytes are the same as
-    // before (or it is exactly as long as before, so the index does not look).
-    // What the index holds is then of a text that is no longer there, by
-    // design. The test makes the stream a new incarnation instead, which the
-    // index does catch, so that everything else can be held to the text.
+    // THE BLIND SPOT THE INDEX DOCUMENTS: the stream was cut and written
+    // again, and at both places the index looks its bytes are the same as
+    // before. What the index holds is then of a text that is no longer there,
+    // by design. The test makes the stream a new incarnation instead, which
+    // the index does catch, so that everything else can be held to the text.
     void MakeAStaleStreamVisible() {
         if (!present_ || WillStartOver()) return;
 
         const bool same_text = std::string_view(text_).substr(0, read_text_.size()) == read_text_;
-        if (!same_text) source_.Replace(text_);
+        if (same_text) return;
+
+        source_.Replace(text_);
+        ++blind_spots_;
     }
 
     std::uint32_t max_line_bytes_;
@@ -178,6 +190,8 @@ class Scenario {
     // The stream's bytes as they were when the index read them.
     std::string read_text_;
     std::uint64_t seen_incarnation_ = 0;
+    int blind_spots_ = 0;
+    int advances_ = 0;
 };
 
 std::string TextFrom(ScriptReader& script, std::size_t length) {
@@ -237,7 +251,7 @@ std::string Mismatch(const index::LineIndex& index, std::string_view text, std::
     return {};
 }
 
-std::string RunIndexScript(std::string_view script_bytes) {
+ScriptResult RunIndexScript(std::string_view script_bytes) {
     ScriptReader script(script_bytes);
     const std::uint32_t max_line_bytes = 1 + script.Next() % kMaxLineChoices;
     const std::size_t read_chunk_bytes = 1 + script.Next() % kChunkChoices;
@@ -254,8 +268,14 @@ std::string RunIndexScript(std::string_view script_bytes) {
             mismatch = scenario.AdvanceAndCheck(script.Next() % kBudgetChoices);
         } else if (operation == 5) {
             mismatch = scenario.CatchUpAndCheck();
-        } else if (operation == 6) {
+        } else if (operation == 6 && script.Next() % 2 == 0) {
             scenario.Truncate(script.Next() % (scenario.TextSize() + 1));
+        } else if (operation == 6) {
+            // Cut to nothing and written again, often past where it was: what
+            // truncating a log in place and letting its writer carry on gives.
+            const std::size_t length = script.Next() % kRewriteChoices;
+            scenario.Truncate(0);
+            scenario.Append(TextFrom(script, length));
         } else if (script.Next() % 2 == 0) {
             scenario.Remove();
         } else {
@@ -263,10 +283,11 @@ std::string RunIndexScript(std::string_view script_bytes) {
             scenario.Replace(TextFrom(script, length));
         }
 
-        if (!mismatch.empty()) return mismatch;
+        if (!mismatch.empty()) return {mismatch, scenario.Advances(), scenario.BlindSpots()};
     }
 
-    return scenario.CatchUpAndCheck();
+    const std::string mismatch = scenario.CatchUpAndCheck();
+    return {mismatch, scenario.Advances(), scenario.BlindSpots()};
 }
 
 }  // namespace taildex::testing

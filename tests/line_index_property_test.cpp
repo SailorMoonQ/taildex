@@ -22,6 +22,7 @@ using taildex::index::IndexOptions;
 using taildex::index::LineIndex;
 using taildex::testing::Mismatch;
 using taildex::testing::RunIndexScript;
+using taildex::testing::ScriptResult;
 
 namespace {
 
@@ -55,16 +56,27 @@ std::string SomeLine(std::mt19937_64& random) {
 
 TEST_CASE("an index is the index of its text, whatever is done to the stream") {
     std::mt19937_64 random(20231114);
+    int advances = 0;
+    int blind_spots = 0;
 
     for (int round = 0; round < kShortScripts + kLongScripts; ++round) {
         const std::size_t limit = round < kShortScripts ? kShortScriptBytes : kLongScriptBytes;
         const std::string script = RandomBytes(random, random() % limit);
 
-        const std::string mismatch = RunIndexScript(script);
+        const ScriptResult result = RunIndexScript(script);
+        advances += result.advances;
+        blind_spots += result.blind_spots;
 
         INFO("round " << round);
-        REQUIRE(mismatch == "");
+        REQUIRE(result.mismatch == "");
     }
+
+    // The script helps the check past the index's documented blind spot, and
+    // a check that is helped most of the time checks little. So how often it
+    // was helped is held down here.
+    INFO(blind_spots << " blind spots in " << advances << " advances");
+    CHECK(advances > 10'000);
+    CHECK(blind_spots * 100 < advances);
 }
 
 TEST_CASE("an index of many thousand lines is the index of its text, however it was fed") {

@@ -31,11 +31,18 @@
 // WHEN THE STREAM IS NOT THE ONE THAT WAS INDEXED, the index starts over from
 // nothing and says so (`started_over`, and Generation() moves). That is when
 // the source's incarnation changed, when the stream is shorter than what was
-// read, when it is gone, and when the last kTailBytes that were read are no
-// longer what is there: a log cut to nothing and written again can be longer
-// than it was by the next look, and only its bytes say so. One case is not
-// caught: a stream cut and regrown whose bytes at that place are the same
-// again. It is caught as soon as they are not.
+// read, when it is gone, and when its bytes are not the ones that were read.
+// A log cut to nothing and written again can be as long as it was, or longer,
+// by the next look, and only its bytes say so. So on every look the index
+// reads two places again: the first kHeadBytes of the stream, and the last
+// kTailBytes below where it has read to.
+//
+// THE BLIND SPOT: a stream rewritten so that both of those places hold the
+// same bytes again, with other bytes between them, is taken for the same
+// stream. The index then describes text that is no longer there, and goes on
+// doing so until the stream changes at one of the two places, gets shorter or
+// is replaced. A log that restarts with a different first line, which is what
+// cutting a log in place gives, is not in the blind spot.
 //
 #include <cstddef>
 #include <cstdint>
@@ -47,7 +54,9 @@
 
 namespace taildex::index {
 
-// How many bytes before the read position are kept to recognise the stream by.
+// How many bytes the stream is recognised by: this many from its start, and
+// this many below the read position.
+inline constexpr std::size_t kHeadBytes = 64;
 inline constexpr std::size_t kTailBytes = 16;
 
 // The longest line an index can be told to allow.
@@ -111,25 +120,26 @@ class LineIndex {
     [[nodiscard]] std::size_t MemoryBytes() const;
 
  private:
-    enum class TailVerdict { kSame, kChanged, kUnknown };
+    enum class StreamVerdict { kSame, kChanged, kUnknown };
 
-    // Whether the bytes before the read position are still the ones that were
-    // read; `error` says why when that could not be found out.
-    struct TailCheck {
-        TailVerdict verdict = TailVerdict::kSame;
+    // Whether the stream is still the one that was read; `error` says why
+    // when that could not be found out.
+    struct StreamCheck {
+        StreamVerdict verdict = StreamVerdict::kSame;
         std::string error;
     };
 
     [[nodiscard]] bool HasRead() const;
     void StartOver();
-    [[nodiscard]] TailCheck CheckTail();
     // Whether `state` is of another stream than the one that was read.
-    [[nodiscard]] TailCheck CheckStream(const SourceState& state);
+    [[nodiscard]] StreamCheck CheckStream(const SourceState& state);
+    // Whether the stream still holds `expected` at `offset`.
+    [[nodiscard]] StreamCheck CheckBytes(std::uint64_t offset, std::string_view expected);
     // Reads from the read position up to `end`, within `budget_bytes`.
     // Empty unless a read failed.
     [[nodiscard]] std::string ReadUpTo(std::uint64_t end, std::size_t budget_bytes);
     void Scan(std::string_view bytes);
-    void RememberTail(std::string_view bytes);
+    void RememberEnds(std::string_view bytes);
 
     Source& source_;
     IndexOptions options_;
@@ -137,7 +147,9 @@ class LineIndex {
     // The stream's bytes below this have been looked at. The line still open
     // starts at table_.EndOffset() and runs up to here.
     std::uint64_t scanned_ = 0;
-    // The last bytes below scanned_, at most kTailBytes of them.
+    // The stream's first bytes, at most kHeadBytes of them, and its last
+    // bytes below scanned_, at most kTailBytes of them.
+    std::string head_;
     std::string tail_;
     std::uint64_t seen_incarnation_ = 0;
     std::uint64_t generation_ = 0;

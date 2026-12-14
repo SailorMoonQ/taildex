@@ -66,8 +66,11 @@ not, how long, and which incarnation, a number that changes when the file
 under the name is another file) and what bytes a range holds. It is never
 asked to wait. A file on disk and a block of memory are the two that ship; a
 caller can supply its own. The file source asks the path, not a descriptor it
-kept, which file it is, so a log rotated away by renaming is seen as replaced;
-and it refuses anything that is not a regular file without blocking on it.
+kept, which file it is, so a log rotated away by renaming is seen as replaced.
+It refuses anything that is not a regular file without opening it: opening
+somebody's FIFO to look at it would let a waiting writer through and then
+break its pipe. It holds a long read buffer only while long reads are being
+made, so a stream that is merely watched costs a few kilobytes.
 
 **LineIndex** maps a line number to a span of bytes over one source. It is
 driven: each call reads what is new, up to a budget, and returns. The text is
@@ -78,10 +81,20 @@ a record) and keep a timestamp for the first line of each record.
 
 When the stream is not the one that was indexed, the index starts over and
 says so once: the incarnation changed, the stream is shorter than what was
-read, it is gone, or the last 16 bytes that were read are no longer what is
-there. The last of these catches a log cut to nothing and written again past
-its old length between two looks. It does not catch one whose bytes at that
-place are the same again; that is caught as soon as they differ.
+read, it is gone, or its bytes are not the ones that were read. For the last,
+the index reads two places again on every look: the first 64 bytes of the
+stream and the last 16 below where it has read to. That is what catches a log
+cut to nothing and written again to its old length or past it between two
+looks.
+
+It has a blind spot, and it is not self-healing: a stream rewritten so that
+both places hold the same bytes again, with other bytes between them, is taken
+for the same stream, and the index goes on describing text that is no longer
+there until the stream changes at one of the two places, gets shorter or is
+replaced. Why two places: with one repeated line after a first line of some
+length, the end alone missed the rewrite at 8 of 48 alignments; the start and
+the end together missed none. A log that restarts with a different first
+line, which is what cutting a log in place gives, is outside the blind spot.
 
 **Format** reads one line and says whether it starts a record and where its
 timestamp, level, name and message are. A line it does not recognise is all
@@ -148,18 +161,20 @@ In bytes; the index knows nothing about characters.
   record moves row numbers; appending it at the end splits the record.
 - **A bound on the index.** An index that runs for as long as the stream is
   written grows without end: a day of the built-in flood is 90 MiB for one
-  stream. Three ways to bound it are on the table: forget the oldest lines,
+  stream and a day of the steady log is 11 MiB, for line starts alone, before
+  the timestamps and filter positions later phases add. Three ways to bound it
+  are on the table: forget the oldest lines,
   index only while somebody is looking, or keep only every 64th line start and
   find the rest by reading forward (measured below: about half the memory, and
   a read on every lookup). To be settled with the view, in phase 3.
 
 ## Settled
 
-- **Views can be remote.** The first consumer indexes on the device that
-  writes the logs and looks at them from another machine, over a wire it owns.
-  So the Qt adapter talks to a view through an asynchronous seam and takes
-  rows that arrive later; a view inside the same process answers at once
-  through the same seam. Sources stay local and synchronous.
+- **Views can be remote.** The index sits beside the files, and whoever looks
+  at them may be another process or another machine, asking over a wire the
+  caller owns. So the Qt adapter talks to a view through an asynchronous seam
+  and takes rows that arrive later; a view inside the same process answers at
+  once through the same seam. Sources stay local and synchronous.
 
 ## Order of work
 
@@ -182,14 +197,29 @@ regular expression filters, compressed files as sources, a persistent index.
 ## Measured
 
 On one amd64 desktop, a Release build with GCC 11, the file in the page cache.
-The input is the built-in flood: 505 lines a second, 21 bytes a line on
-average. Run `taildex-bench-index` and `taildex-bench-naive` for your own.
+Run `taildex-bench-index` and `taildex-bench-naive` for your own.
 
-| Remembering where the lines are | Resident bytes a line | A day of the flood (43.6 million lines) |
+**These are the costs of knowing where the lines are, and nothing more.** A
+timestamp for each record and the positions that pass a filter come with later
+phases and are not in these numbers.
+
+On the built-in flood (505 lines a second, 21 bytes a line on average):
+
+| Remembering where the lines are | Bytes a line | A day (43.6 million lines) |
 | --- | --- | --- |
 | every line as a `std::string` | 56 | 2.3 GiB |
-| an 8-byte offset and a flag byte, in two vectors | 10.1 | 420 MiB |
-| the index (a stride and a flag byte, in packed blocks) | 2.2 | 90 MiB |
+| an 8-byte offset and a flag byte | 9 as sized, 10.1 resident in two growing vectors | 375 to 420 MiB |
+| the index (a stride and a flag byte, in packed blocks) | 2.1 by its own count, 2.2 resident | 90 MiB |
+
+On the built-in steady log (60 lines a second, 67 bytes a line), a day is 5.2
+million lines and the index of it is 11 MiB, 2.2 bytes a line again: the cost
+follows the number of lines, not their length.
+
+A stream costs about 2 KiB before its first line. While a log is first being
+indexed its file source also holds the read buffer, up to 256 KiB; two looks
+after the last long read it has given that back. Measured with 100 streams of
+3,600 lines: 246 KiB a stream just indexed, 9.5 KiB once idle, of which 7.6
+are the index.
 
 - Indexing reads about 2.5 GiB a second, 120 million lines a second.
 - Finding one line takes about 40 ns: its block's first offset plus up to 255
@@ -210,6 +240,11 @@ step; a random number generator writes the scripts in the test suite and
 libFuzzer writes them in CI. The check was shown to fail when the index is
 made wrong on purpose (a cut one byte early, a forgotten byte across a read, a
 missed truncation, an ignored budget, a block sealed at the wrong offset).
+
+The check cannot hold the index to the text inside the blind spot described
+above, so the script steps around it and counts how often it had to: none in
+14,801 advances of random text. The blind spot itself is pinned by a test of
+its own, and so is the rewrite it does not cover.
 
 Each built-in format will have a table of lines and the fields expected from
 them. Benchmarks use `taildex-loggen`; no recorded log is ever checked in.

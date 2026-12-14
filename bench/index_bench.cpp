@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
 //
-// taildex-bench-index - what indexing a flood costs, and what it buys.
+// taildex-bench-index - what indexing a log costs, and what it buys.
 //
-//   taildex-bench-index [packed|plain] [seconds of flood, default 3600]
+//   taildex-bench-index [packed|plain|streams] [seconds, default 3600] [flood|steady]
 //
-// It writes the flood to a file of its own under the temporary directory, so
-// that the text is on disk and not in this process, and then measures one of
-// two ways of remembering where the lines are:
+// It writes the log to a file of its own under the temporary directory, so
+// that the text is on disk and not in this process, and then measures one
+// thing:
 //
 //   packed   taildex's index: strides in blocks, about two bytes a line
 //   plain    an eight-byte offset and a flag byte for every line, in two
 //            std::vector, which is what the packing is compared with
+//   streams  what a stream costs before its first line: many small logs, each
+//            with a source and an index of its own, once just indexed and
+//            once after an idle look
 //
-// One way a run, because the resident memory of the second would be measured
-// on a heap the first had already grown.
+// One thing a run, because the resident memory of the second would be
+// measured on a heap the first had already grown.
 //
 #include <stdlib.h>
 #include <unistd.h>
@@ -27,6 +30,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -55,6 +59,9 @@ constexpr std::uint64_t kScreenLines = 40;
 // starts and finds the rest by reading forward from the nearest one.
 constexpr std::uint64_t kCheckpointEvery = 64;
 constexpr double kSecondsPerDay = 86'400.0;
+constexpr int kIdleStreams = 100;
+constexpr int kIdleStreamSeconds = 60;
+constexpr std::size_t kNoBudget = static_cast<std::size_t>(-1);
 
 using Clock = std::chrono::steady_clock;
 
@@ -85,17 +92,17 @@ class Picker {
     std::uint64_t state_ = 0x2545'F491'4F6C'DD1DULL;
 };
 
-// A file of this run's own, removed when the run ends.
-class FloodFile {
+// A log in a file of this run's own, removed when the run ends.
+class LogFile {
  public:
-    explicit FloodFile(int flood_seconds) {
+    explicit LogFile(const taildex::synth::Spec& spec) {
         std::string pattern = (std::filesystem::temp_directory_path() / "taildex-bench-XXXXXX").string();
         const int fd = ::mkstemp(pattern.data());
         if (fd < 0) return;
         ::close(fd);
         path_ = pattern;
 
-        taildex::synth::SyntheticLog log(taildex::synth::FloodSpec(flood_seconds));
+        taildex::synth::SyntheticLog log(spec);
         std::ofstream file(path_, std::ios::binary | std::ios::trunc);
         while (!log.Done()) {
             const std::string second = log.NextSecond();
@@ -106,13 +113,13 @@ class FloodFile {
         written_ = file.good();
     }
 
-    ~FloodFile() {
+    ~LogFile() {
         std::error_code ignored;
         if (!path_.empty()) std::filesystem::remove(path_, ignored);
     }
 
-    FloodFile(const FloodFile&) = delete;
-    FloodFile& operator=(const FloodFile&) = delete;
+    LogFile(const LogFile&) = delete;
+    LogFile& operator=(const LogFile&) = delete;
 
     [[nodiscard]] bool Written() const { return written_; }
     [[nodiscard]] const std::string& Path() const { return path_; }
@@ -128,7 +135,7 @@ class FloodFile {
 
 void PrintMemory(const char* what, std::size_t bytes, std::uint64_t lines, double lines_per_second) {
     const double per_line = static_cast<double>(bytes) / static_cast<double>(lines);
-    std::printf("%-26s %8.1f MiB  %6.2f bytes/line  %8.1f MiB for a day of this flood\n",
+    std::printf("%-26s %8.1f MiB  %6.2f bytes/line  %8.1f MiB for a day of this log\n",
                 what,
                 static_cast<double>(bytes) / kBytesPerMebibyte,
                 per_line,
@@ -163,7 +170,7 @@ std::uint64_t ScanForward(FileSource& source, std::uint64_t offset, std::uint64_
     return offset;
 }
 
-int MeasurePacked(const FloodFile& flood, double lines_per_second) {
+int MeasurePacked(const LogFile& flood, double lines_per_second) {
     FileSource source(flood.Path());
     LineIndex index(source, taildex::index::IndexOptions{});
     const std::size_t resident_before = ResidentBytes();
@@ -228,7 +235,7 @@ int MeasurePacked(const FloodFile& flood, double lines_per_second) {
     return 0;
 }
 
-int MeasurePlain(const FloodFile& flood, double lines_per_second) {
+int MeasurePlain(const LogFile& flood, double lines_per_second) {
     const std::size_t resident_before = ResidentBytes();
 
     std::vector<std::uint64_t> offsets;
@@ -248,10 +255,49 @@ int MeasurePlain(const FloodFile& flood, double lines_per_second) {
     return 0;
 }
 
+// Many small logs, each with a source and an index of its own.
+int MeasureStreams() {
+    std::vector<std::unique_ptr<LogFile>> files;
+    for (int i = 0; i < kIdleStreams; ++i) {
+        files.push_back(std::make_unique<LogFile>(taildex::synth::SteadySpec(kIdleStreamSeconds)));
+        if (!files.back()->Written()) {
+            std::fprintf(stderr, "taildex-bench-index: could not write a log file\n");
+            return kExitFailed;
+        }
+    }
+
+    const std::size_t resident_before = ResidentBytes();
+    std::vector<std::unique_ptr<FileSource>> sources;
+    std::vector<std::unique_ptr<LineIndex>> indexes;
+    for (const std::unique_ptr<LogFile>& file : files) {
+        sources.push_back(std::make_unique<FileSource>(file->Path()));
+        indexes.push_back(std::make_unique<LineIndex>(*sources.back(), taildex::index::IndexOptions{}));
+        indexes.back()->Advance(kNoBudget);
+    }
+    const std::size_t resident_indexed = ResidentBytes();
+
+    // Nothing new to read: what a stream that is only watched goes on costing.
+    // Two looks, because a source gives its long-read buffer back on the look
+    // after a round that did not need it.
+    for (int look = 0; look < 2; ++look) {
+        for (const std::unique_ptr<LineIndex>& index : indexes) index->Advance(kNoBudget);
+    }
+    const std::size_t resident_idle = ResidentBytes();
+
+    std::printf("%d streams of %llu lines each\n", kIdleStreams,
+                static_cast<unsigned long long>(files.front()->Lines()));
+    std::printf("just indexed               %8.1f KiB a stream, resident\n",
+                static_cast<double>(resident_indexed - resident_before) / 1024.0 / kIdleStreams);
+    std::printf("after two idle looks       %8.1f KiB a stream, resident\n",
+                static_cast<double>(resident_idle - resident_before) / 1024.0 / kIdleStreams);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const std::string_view way = argc > 1 ? argv[1] : "packed";
+    const std::string_view shape = argc > 3 ? argv[3] : "flood";
     int flood_seconds = kDefaultSeconds;
     if (argc > 2) {
         const std::string_view text = argv[2];
@@ -259,19 +305,26 @@ int main(int argc, char** argv) {
         const std::from_chars_result parsed = std::from_chars(text.data(), end, flood_seconds);
         if (parsed.ec != std::errc() || parsed.ptr != end) flood_seconds = 0;
     }
-    if (argc > 3 || flood_seconds <= 0 || (way != "packed" && way != "plain")) {
-        std::fprintf(stderr, "usage: taildex-bench-index [packed|plain] [seconds of flood]\n");
+    const bool known_way = way == "packed" || way == "plain" || way == "streams";
+    const bool known_shape = shape == "flood" || shape == "steady";
+    if (argc > 4 || flood_seconds <= 0 || !known_way || !known_shape) {
+        std::fprintf(stderr,
+                     "usage: taildex-bench-index [packed|plain|streams] [seconds] [flood|steady]\n");
         return kExitUsage;
     }
 
-    const FloodFile flood(flood_seconds);
+    if (way == "streams") return MeasureStreams();
+
+    const LogFile flood(shape == "flood" ? taildex::synth::FloodSpec(flood_seconds)
+                                         : taildex::synth::SteadySpec(flood_seconds));
     if (!flood.Written()) {
-        std::fprintf(stderr, "taildex-bench-index: could not write the flood file\n");
+        std::fprintf(stderr, "taildex-bench-index: could not write the log file\n");
         return kExitFailed;
     }
 
     const double lines_per_second = static_cast<double>(flood.Lines()) / flood_seconds;
-    std::printf("flood                      %8.1f MiB  %llu lines  %.0f lines/s\n",
+    std::printf("%-26s %8.1f MiB  %llu lines  %.0f lines/s\n",
+                std::string(shape).c_str(),
                 static_cast<double>(flood.Bytes()) / kBytesPerMebibyte,
                 static_cast<unsigned long long>(flood.Lines()),
                 lines_per_second);

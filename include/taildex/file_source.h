@@ -11,10 +11,11 @@
 // incarnation.
 //
 // Only a regular file is a log. A directory, a FIFO or a device under the
-// path is unreadable, and opening it never blocks.
+// path is unreadable, and is never opened to find that out.
 //
 #include <sys/types.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -37,6 +38,7 @@ class FileSource final : public Source {
     void Close();
     // Empty when `path_` is open afterwards, otherwise why it is not.
     [[nodiscard]] std::string Open();
+    void ReleaseIdleBuffer();
 
     std::string path_;
     int fd_ = -1;
@@ -44,7 +46,11 @@ class FileSource final : public Source {
     dev_t device_ = 0;
     ino_t inode_ = 0;
     std::uint64_t incarnation_ = 0;
+    // What Read() hands out points into one of these. The large one is only
+    // held while long reads are being made.
+    std::array<char, 256> small_buffer_{};
     std::string buffer_;
+    std::size_t largest_read_since_stat_ = 0;
 };
 
 }  // namespace taildex

@@ -258,6 +258,65 @@ TEST_CASE("a stream cut to nothing and written longer than it was starts over") 
     CHECK(TextsOf(index, source) == Texts{"alpha", "beta", "gamma"});
 }
 
+TEST_CASE("a log cut in place and written on is seen to have changed, wherever its lines fall") {
+    // One line printed over and over, after a first line of some length. Cut
+    // to nothing, the log carries on with the repeated line alone and is soon
+    // longer than it was. Below the old read position the bytes are then the
+    // same repeated line as before whenever the first line's length is a
+    // multiple of the repeated line's, so the end of what was read cannot tell
+    // the two streams apart. The start can.
+    const std::string repeated = "retry\n";
+    int missed = 0;
+
+    for (std::size_t first_line_bytes = 1; first_line_bytes <= 48; ++first_line_bytes) {
+        std::string before = std::string(first_line_bytes - 1, '#') + "\n";
+        for (int i = 0; i < 40; ++i) before += repeated;
+        MemorySource source(before);
+        LineIndex index(source, IndexOptions{});
+        index.Advance(kNoBudget);
+
+        source.Truncate(0);
+        for (int i = 0; i < 60; ++i) source.Append(repeated);
+        const Advanced advanced = index.Advance(kNoBudget);
+
+        if (!advanced.started_over) ++missed;
+    }
+
+    CHECK(missed == 0);
+}
+
+TEST_CASE("a stream written again to the same length with other bytes starts over") {
+    MemorySource source("one\ntwo\n");
+    LineIndex index(source, IndexOptions{});
+    index.Advance(kNoBudget);
+
+    source.Truncate(0);
+    source.Append("abc\nxy\n\n");
+    const Advanced advanced = index.Advance(kNoBudget);
+
+    CHECK(advanced.started_over);
+    CHECK(TextsOf(index, source) == Texts{"abc", "xy", ""});
+}
+
+TEST_CASE("the blind spot: a stream rewritten with the same start and the same end is taken for the same") {
+    // Documented in line_index.h, and pinned here so that the sentence stays
+    // true: only the first kHeadBytes and the last kTailBytes read are looked
+    // at again.
+    const std::string start(taildex::index::kHeadBytes, 'h');
+    const std::string end = std::string(taildex::index::kTailBytes - 1, 't') + "\n";
+    MemorySource source(start + "\nold line\nold line\n" + end);
+    LineIndex index(source, IndexOptions{});
+    index.Advance(kNoBudget);
+
+    // The same length between the two places, and six lines where two were.
+    source.Truncate(0);
+    source.Append(start + "\nnew\nnew\nnew\nnew\nx\n" + end);
+    const Advanced advanced = index.Advance(kNoBudget);
+
+    CHECK_FALSE(advanced.started_over);
+    CHECK(index.LineCount() == 4);
+}
+
 TEST_CASE("a replaced stream starts over even when the new one is longer") {
     MemorySource source("one\ntwo\n");
     LineIndex index(source, IndexOptions{});

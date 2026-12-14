@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <string>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -117,6 +122,39 @@ TEST_CASE("a FIFO under the path is unreadable, and asking does not wait for a w
 
     CHECK(state.condition == SourceCondition::kUnreadable);
     CHECK(state.error == "not a regular file");
+}
+
+TEST_CASE("looking at a FIFO does not open it: a writer waiting for a reader goes on waiting") {
+    using namespace std::chrono_literals;
+    const ScratchDir scratch;
+    const std::string path = scratch.PathOf("app.log");
+    REQUIRE(::mkfifo(path.c_str(), 0600) == 0);
+
+    // A writer blocks in open() until the FIFO has a reader. If a look opened
+    // the read end, even for a moment, this open would return.
+    std::atomic<bool> writer_started{false};
+    std::atomic<bool> writer_let_through{false};
+    std::thread writer([&] {
+        writer_started = true;
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+        writer_let_through = true;
+        if (fd >= 0) ::close(fd);
+    });
+    while (!writer_started) std::this_thread::yield();
+    std::this_thread::sleep_for(50ms);
+
+    FileSource source(path);
+    const SourceState state = source.Stat();
+    std::this_thread::sleep_for(100ms);
+    const bool let_through = writer_let_through;
+
+    // Be the reader the writer is waiting for, so that it can end.
+    const int reader = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    writer.join();
+    if (reader >= 0) ::close(reader);
+
+    CHECK(state.condition == SourceCondition::kUnreadable);
+    CHECK_FALSE(let_through);
 }
 
 TEST_CASE("a path through a file that is not a directory is absent") {

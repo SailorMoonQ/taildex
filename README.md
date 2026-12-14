@@ -25,10 +25,11 @@ itself.
 
 taildex keeps an index instead: where each line starts, a byte of facts about
 it, and the positions that pass the current filter. The text stays on disk and
-is read a screen at a time. Measured on the same flood, the index holds 2.2
-bytes a line, is built at about 2.5 GiB a second, and finds a line in about 40
-nanoseconds; `taildex-bench-index` prints the numbers for your machine, and
-[docs/design.md](docs/design.md#measured) has the table.
+is read a screen at a time. Measured on the same flood, knowing where the
+lines are takes 2.2 bytes a line, is built at about 2.5 GiB a second, and
+finds a line in about 40 nanoseconds. That is the part that exists; timestamps
+and filter positions will add to it. `taildex-bench-index` prints the numbers
+for your machine, and [docs/design.md](docs/design.md#measured) has the table.
 
 ## Who it is for
 

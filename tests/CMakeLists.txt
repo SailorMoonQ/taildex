@@ -31,11 +31,15 @@ add_executable(taildex_tests
     synthetic_log_test.cpp
     version_test.cpp)
 
+# One test starts a thread, to be a writer waiting on a FIFO.
+find_package(Threads REQUIRED)
+
 target_link_libraries(taildex_tests PRIVATE
     taildex::taildex
     taildex_synth
     taildex_test_support
-    Catch2::Catch2WithMain)
+    Catch2::Catch2WithMain
+    Threads::Threads)
 taildex_apply_build_flags(taildex_tests)
 
 catch_discover_tests(taildex_tests)

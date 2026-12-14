@@ -17,7 +17,7 @@
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
     const std::string_view script(reinterpret_cast<const char*>(data), size);
 
-    const std::string mismatch = taildex::testing::RunIndexScript(script);
+    const std::string mismatch = taildex::testing::RunIndexScript(script).mismatch;
     if (!mismatch.empty()) {
         std::fprintf(stderr, "the index is not the index of the text: %s\n", mismatch.c_str());
         std::abort();

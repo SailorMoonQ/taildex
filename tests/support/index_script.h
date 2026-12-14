@@ -38,7 +38,19 @@ struct ExpectedLine {
     std::string_view text,
     std::uint32_t max_line_bytes);
 
-// Run `script` and say what went wrong first, or nothing.
-[[nodiscard]] std::string RunIndexScript(std::string_view script);
+// How a script went.
+struct ScriptResult {
+    // What went wrong first, or nothing.
+    std::string mismatch;
+    // How many times the index was advanced and checked.
+    int advances = 0;
+    // How many of those found the stream in the blind spot the index
+    // documents (line_index.h): rewritten, with the bytes the index looks at
+    // again the same as before. The script makes such a stream a new
+    // incarnation, so these are advances where the check was helped.
+    int blind_spots = 0;
+};
+
+[[nodiscard]] ScriptResult RunIndexScript(std::string_view script);
 
 }  // namespace taildex::testing
