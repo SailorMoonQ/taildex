@@ -8,12 +8,12 @@ You give it a set of log files that are still being written. It answers
 "how many records are there at each level", and it does so without keeping the
 text of the log in memory. Drawing the rows is yours.
 
-**Status: one stream can be followed and read by row; not yet several, and
-not yet filtered.** The line index, the sources it reads from, four log
-formats, the folding of lines into records, the cleaning of text and a
-session with a view of one stream are written, tested and measured. Merging
-streams, filters and the Qt adapter are not. The session is not installed
-yet, so there is nothing to link against beyond the `Source` types. See
+**Status: streams can be followed, merged by time and read by row; not yet
+filtered.** The line index, the sources it reads from, four log formats, the
+folding of lines into records, the cleaning of text and a session with a view
+of several streams are written, tested and measured. Filters and the Qt
+adapter are not. The session is not installed yet, so there is nothing to
+link against beyond the `Source` types. See
 [docs/design.md](docs/design.md) for what is planned and in what order.
 
 ## Why

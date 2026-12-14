@@ -115,9 +115,12 @@ log is not followed.
 
 **View** is the rows of several streams put in one order, with a filter. It
 holds positions, not lines: which line of which stream each row is, kept as
-runs of consecutive lines of one stream, so a view of one stream costs
-nothing on top of its index however long the stream grows. Today a view is of
-one stream; merging several by time and filtering are the next steps.
+runs of consecutive lines of one stream, packed in blocks. A view of one
+stream is one run however long the stream grows and costs nothing on top of
+its index; streams whose records alternate line by line cost about two bytes
+a row more. Several streams are put in order of time; see
+[Several streams in one view](#several-streams-in-one-view). Filtering is the
+next step.
 
 **Session** is what a caller uses: add a stream, call `Poll` on every tick,
 ask for rows by number. Index encoding, truncation, merging and incremental
@@ -150,14 +153,46 @@ is of, so one that arrives late is known for what it is, and rows asked for
 by a generation that is gone are not given.
 
 Everything that would change a view in the middle starts a new generation
-instead: the view empties and fills again. Today that is one thing, a stream
-found to be another stream than the one that was read. Nothing removes rows
-from the start yet; the number is there so that nothing has to change when
-something does.
+instead: the view empties and fills again, every stream read from its start.
+Today that is one thing, a stream found to be another stream than the one
+that was read. Nothing removes rows from the start yet; the number is there
+so that nothing has to change when something does.
 
 A Qt list model that knows nothing but these states passes Qt's own checker
 of item models, through growth, truncation and replacement, and a flood sends
 it one insertion a poll however many lines the poll brought.
+
+## Several streams in one view
+
+Rows of several streams are put in order of time, a record at a time:
+
+- A record and the lines under it stay together.
+- A record goes before another when its time is earlier, or the same and its
+  stream was added first.
+- A stream keeps its own order, whatever its times say.
+- A record that gave no time goes with the record before it in its stream. So
+  a stream that never writes a time comes before the ones that do.
+
+That is the order of what is there to be read. Whatever is on disk when a
+session starts comes out in that order however the reading is cut into polls:
+a row is placed only once every stream has been read far enough to know that
+nothing of it belongs earlier. Once the streams are read up and still
+growing, rows are placed as they come, and what turns up late goes at the
+end, because a view only changes at its ends: a stream added after the others
+were read, and the last lines of a record written a moment after its first.
+The rest of a record is placed before anything else that waits, so it is next
+to its record whenever that is still the last thing in the view; otherwise
+its rows are a group of their own.
+
+A stream that is far behind holds the others back: their rows wait until it
+has been read up to their time. A stream that cannot be read, or has no file
+yet, holds nobody back.
+
+A poll spends its budget on the stream the order is waiting for, a slice at a
+time. So a stream is read exactly as fast as its rows can be placed, and no
+more than a slice of any stream is ever read ahead of the view, however far
+apart the streams' times are. No time is kept: the index hands each record's
+time on as it reads the line, and it is gone once the record is placed.
 
 ## What a line is
 
@@ -241,14 +276,10 @@ cut falls inside is not put back together.
 
 ## Open points
 
-- **Order across streams.** Content already on disk should be merged by
-  timestamp so that the result does not depend on how indexing was sliced into
-  `Poll` calls. At the live edge, rows already handed out are not reordered
-  by a late timestamp. How the two meet is the next piece of work.
-- **Rows of a record that come late.** When several streams share a view, a
-  record's last lines may be read after rows of another stream were placed
-  behind it. A view only changes at its ends, so they will go to the end, as
-  rows that carry on a record that is no longer just above them.
+- **A stream added late could be merged in properly.** Today it joins at the
+  end. Starting a new generation instead would put its old rows where their
+  times say, at the price of reading every stream again; whether that is
+  wanted, and when, is for whoever uses it to say.
 
 ## Settled
 
@@ -282,7 +313,7 @@ cut falls inside is not put back together.
 | 0 (done) | Repository, CI, synthetic logs, a baseline benchmark | CI is green on amd64 and arm64 |
 | 1 (done) | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
 | 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
-| 3 (half done) | View over one stream, follow, the change summary (done); then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
+| 3 (done) | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
 | 5 | Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
 | 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |
@@ -313,6 +344,13 @@ On the built-in flood (505 lines a second, 21 bytes a line on average):
 On the built-in steady log (60 lines a second, 67 bytes a line), a day is 5.2
 million lines and the index of it is 11 MiB, 2.2 bytes a line again: the cost
 follows the number of lines, not their length.
+
+A view of several streams costs what their indexes cost and, where their
+records interleave, about two bytes a row more: four steady logs written over
+the same seconds, which interleave as finely as records can, are 4.4 bytes a
+row together, and four floods, whose records are a hundred lines long, 2.1.
+Four steady logs of a day each, 1.3 GiB and 20.7 million rows, are in the
+view 1.6 seconds after the session is made.
 
 A stream costs about 2 KiB before its first line. While a log is first being
 indexed its file source also holds the read buffer, up to 256 KiB; two looks
@@ -347,6 +385,13 @@ The check cannot hold the index to the text inside the blind spot described
 above, so the script steps around it and counts how often it had to: none in
 14,801 advances of random text. The blind spot itself is pinned by a test of
 its own, and so is the rewrite it does not cover.
+
+Several streams in one view are held to the order worked out from the whole
+of every text at once, by a merge written apart from the one under test, for
+any number of streams up to four and any cutting of the reading into polls.
+Streams that go on being written are held to what can be promised of them:
+every line a row once, each stream in its own order, the view growing only at
+its end. The timeline is held to the same order kept a row at a time.
 
 Each built-in format is held to a table of lines and what they say. The lines
 were written by the loggers themselves (Python 3.10 `logging`, spdlog 1.9.2,

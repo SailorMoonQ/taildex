@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +21,40 @@
 namespace taildex::session {
 namespace {
 
+// How much of one stream is read before another has its turn.
+constexpr std::size_t kSliceBytes = 64 * 1024;
+
+// The time of a record that gave none, in a stream that has given none yet.
+constexpr std::int64_t kBeforeEverything = std::numeric_limits<std::int64_t>::min();
+
+// The next lines of a stream that are placed together: a record with the
+// lines under it, or lines that were read after their record was placed.
+// Which lines they are is not kept: a stream's lines are placed in its own
+// order, none left out, so they are the next ones.
+struct Segment {
+    std::uint64_t line_count = 0;
+    // What it is ordered by: its record's time.
+    std::int64_t time = kBeforeEverything;
+};
+
+// The records one read of a stream saw begin.
+class NewRecords final : public index::RecordSink {
+ public:
+    struct Start {
+        std::uint64_t line = 0;
+        std::optional<std::int64_t> time_nanos;
+    };
+
+    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) override {
+        starts_.push_back({line, time_nanos});
+    }
+
+    [[nodiscard]] const std::vector<Start>& Starts() const { return starts_; }
+
+ private:
+    std::vector<Start> starts_;
+};
+
 index::IndexOptions IndexOptionsFrom(const StreamOptions& options) {
     index::IndexOptions index_options;
     index_options.max_line_bytes = options.max_line_bytes;
@@ -30,55 +66,124 @@ index::IndexOptions IndexOptionsFrom(const StreamOptions& options) {
 }  // namespace
 
 struct Session::Stream {
-    Stream(std::string stream_name, std::unique_ptr<Source> stream_source, StreamOptions stream_options)
-        : name(std::move(stream_name)),
+    Stream(StreamId stream_id, std::string stream_name, std::unique_ptr<Source> stream_source, StreamOptions stream_options)
+        : id(stream_id),
+          name(std::move(stream_name)),
           source(std::move(stream_source)),
           options(std::move(stream_options)),
           index(*source, IndexOptionsFrom(options)) {}
 
+    // Read up, not readable at all, or giving nothing when read: whichever
+    // it is, nothing more is to be known of it at the moment, and it holds
+    // nobody back.
+    [[nodiscard]] bool NothingMoreNow() const {
+        return caught_up || stalled || condition != SourceCondition::kReadable;
+    }
+
+    // No row of any stream can be placed until this one is read further: a
+    // record of it that has not been read may belong before all of them.
+    //
+    // A stream with a record waiting holds nobody back, even when lines still
+    // to be read belong to that record. The record can be placed as far as it
+    // has been read: the rest of it will have the same time, and nothing is
+    // placed after the record until that rest is read or there is none.
+    [[nodiscard]] bool HoldsEverythingBack() const { return !NothingMoreNow() && waiting.empty(); }
+
+    // Turns the lines the index has that are in no segment yet into segments,
+    // given the records that began among them.
+    void AddSegments(const std::vector<NewRecords::Start>& starts) {
+        const std::uint64_t end_line = index.LineCount();
+
+        // Lines before the first new record are the rest of a record that
+        // has been placed: a stream is read only when nothing of it waits
+        // (NextToRead). They go before anything else that waits, so that they
+        // are next to their record whenever it is still the last thing in the
+        // view.
+        const std::uint64_t first_start = starts.empty() ? end_line : starts.front().line;
+        if (first_start > lines_segmented) {
+            waiting.push_back({first_start - lines_segmented, kBeforeEverything});
+        }
+
+        for (std::size_t i = 0; i < starts.size(); ++i) {
+            const std::uint64_t next_start = i + 1 < starts.size() ? starts[i + 1].line : end_line;
+
+            // A record that gave no time goes with the one before it.
+            if (starts[i].time_nanos) last_time = *starts[i].time_nanos;
+            waiting.push_back({next_start - starts[i].line, last_time});
+        }
+
+        lines_segmented = end_line;
+    }
+
+    void ForgetEverything() {
+        index.Restart();
+        waiting.clear();
+        lines_segmented = 0;
+        last_time = kBeforeEverything;
+        caught_up = false;
+        stalled = false;
+    }
+
+    StreamId id;
     std::string name;
     std::unique_ptr<Source> source;
     // Holds the format the index borrows.
     StreamOptions options;
     index::LineIndex index;
-    // How many of its lines are rows of the view.
-    std::uint64_t lines_in_view = 0;
+
+    // What has been read and is not yet rows, in the stream's order.
+    std::deque<Segment> waiting;
+    // How many lines of the index are in a segment or a row.
+    std::uint64_t lines_segmented = 0;
+    // The time of the stream's last record that gave one.
+    std::int64_t last_time = kBeforeEverything;
+
     // What the last look found.
     SourceCondition condition = SourceCondition::kAbsent;
     std::string error;
     bool caught_up = false;
+    // It had something to read and a read of it brought nothing: it is left
+    // alone for the rest of the poll.
+    bool stalled = false;
 };
 
 Session::Session() = default;
 
 Session::~Session() = default;
 
-std::optional<StreamId> Session::AddStream(
-    std::string name,
-    std::unique_ptr<Source> source,
-    StreamOptions options) {
-    if (!streams_.empty()) return std::nullopt;
-
-    streams_.push_back(std::make_unique<Stream>(std::move(name), std::move(source), std::move(options)));
-    return static_cast<StreamId>(streams_.size() - 1);
+StreamId Session::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
+    const auto id = static_cast<StreamId>(streams_.size());
+    streams_.push_back(std::make_unique<Stream>(id, std::move(name), std::move(source), std::move(options)));
+    return id;
 }
 
 ViewState Session::Poll(std::size_t budget_bytes) {
-    for (std::size_t id = 0; id < streams_.size(); ++id) {
-        Stream& stream = *streams_[id];
+    // Every stream is looked at whatever the budget: one that has become
+    // another stream starts the view over, and one with nothing new is known
+    // to have nothing new, so that it holds nobody back.
+    for (const std::unique_ptr<Stream>& stream : streams_) {
+        stream->stalled = false;
+        ReadStream(*stream, 0);
+    }
+    PlaceRows();
 
-        const index::Advanced advanced = stream.index.Advance(budget_bytes);
-        stream.condition = advanced.condition;
-        stream.error = advanced.error;
-        stream.caught_up = advanced.caught_up;
+    std::size_t budget_left = budget_bytes;
+    while (budget_left > 0) {
+        Stream* const stream = NextToRead();
+        if (stream == nullptr) break;
 
-        // The stream is not the one whose lines are in the view: none of the
-        // view's rows can be kept.
-        if (advanced.started_over) StartNewGeneration();
+        const std::size_t slice = std::min(budget_left, kSliceBytes);
+        const std::uint64_t read_before = stream->index.ScannedBytes();
+        const bool started_over = ReadStream(*stream, slice);
 
-        const std::uint64_t line_count = stream.index.LineCount();
-        timeline_.Append(static_cast<StreamId>(id), stream.lines_in_view, line_count - stream.lines_in_view);
-        stream.lines_in_view = line_count;
+        // After a start over the stream's own count begins again; the slice
+        // is what it may have read.
+        const std::uint64_t read_now = stream->index.ScannedBytes();
+        const std::size_t used = started_over ? slice : static_cast<std::size_t>(read_now - read_before);
+        if (used == 0) stream->stalled = true;
+
+        budget_left -= std::min(used, budget_left);
+        PlaceRows();
     }
 
     return State();
@@ -91,6 +196,8 @@ ViewState Session::State() const {
     state.caught_up = std::all_of(
         streams_.begin(),
         streams_.end(),
+        // Nothing waits then, either: with every stream read up nothing
+        // holds the view back, and Poll() places all there is.
         [](const std::unique_ptr<Stream>& stream) { return stream->caught_up; });
     return state;
 }
@@ -115,7 +222,9 @@ std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint6
     if (generation != generation_ || row >= timeline_.RowCount()) return std::nullopt;
 
     // A record's rows are consecutive lines of one stream, so they are all in
-    // the run the row is in.
+    // the run the row is in. Lines that were placed after their record, away
+    // from it, are a run that begins with no record's first line; they are
+    // given as what they are, a group of their own.
     const RunOfRows run = timeline_.RunAt(row);
     const index::LineIndex& index = streams_[run.first.stream]->index;
     const std::uint64_t line = run.first.line + (row - run.first_row);
@@ -135,16 +244,14 @@ std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint6
 
 std::vector<StreamState> Session::Streams() const {
     std::vector<StreamState> states;
-    for (std::size_t id = 0; id < streams_.size(); ++id) {
-        const Stream& stream = *streams_[id];
-
+    for (const std::unique_ptr<Stream>& stream : streams_) {
         StreamState state;
-        state.id = static_cast<StreamId>(id);
-        state.name = stream.name;
-        state.condition = stream.condition;
-        state.error = stream.error;
-        state.line_count = stream.index.LineCount();
-        state.caught_up = stream.caught_up;
+        state.id = stream->id;
+        state.name = stream->name;
+        state.condition = stream->condition;
+        state.error = stream->error;
+        state.line_count = stream->index.LineCount();
+        state.caught_up = stream->caught_up;
         states.push_back(std::move(state));
     }
 
@@ -153,14 +260,18 @@ std::vector<StreamState> Session::Streams() const {
 
 std::size_t Session::MemoryBytes() const {
     std::size_t bytes = timeline_.MemoryBytes();
-    for (const std::unique_ptr<Stream>& stream : streams_) bytes += stream->index.MemoryBytes();
+    for (const std::unique_ptr<Stream>& stream : streams_) {
+        bytes += stream->index.MemoryBytes() + stream->waiting.size() * sizeof(Segment);
+    }
 
     return bytes;
 }
 
 void Session::StartNewGeneration() {
+    // No row can be kept, and no order either: the times the rows were placed
+    // by are gone with the reading that gave them. Every stream is read again.
     timeline_.Clear();
-    for (const std::unique_ptr<Stream>& stream : streams_) stream->lines_in_view = 0;
+    for (const std::unique_ptr<Stream>& stream : streams_) stream->ForgetEverything();
 
     ++generation_;
 }
@@ -193,6 +304,56 @@ Row Session::ReadRow(std::uint64_t row) {
     read.name = std::string(parsed.name);
     read.message_offset = read.text.size() - parsed.message.size();
     return read;
+}
+
+bool Session::ReadStream(Stream& stream, std::size_t budget_bytes) {
+    NewRecords records;
+    const index::Advanced advanced = stream.index.Advance(budget_bytes, records);
+    stream.condition = advanced.condition;
+    stream.error = advanced.error;
+    stream.caught_up = advanced.caught_up;
+
+    // The stream is not the one whose lines are in the view.
+    if (advanced.started_over) {
+        StartNewGeneration();
+        return true;
+    }
+
+    stream.AddSegments(records.Starts());
+    return false;
+}
+
+Session::Stream* Session::NextToRead() {
+    // The stream the view is waiting for: one with something to read and
+    // nothing read ahead. So what is read ahead of the view is never more than
+    // a slice a stream, however far apart the streams' times are, and a
+    // stream is read exactly as fast as its rows can be placed.
+    for (const std::unique_ptr<Stream>& stream : streams_) {
+        if (stream->HoldsEverythingBack()) return stream.get();
+    }
+
+    return nullptr;
+}
+
+void Session::PlaceRows() {
+    while (true) {
+        Stream* earliest = nullptr;
+        for (const std::unique_ptr<Stream>& stream : streams_) {
+            if (stream->HoldsEverythingBack()) return;
+            if (stream->waiting.empty()) continue;
+
+            // Streams are gone through in the order they were added, so of
+            // records with the same time the earlier stream's is taken.
+            if (earliest == nullptr || stream->waiting.front().time < earliest->waiting.front().time) {
+                earliest = stream.get();
+            }
+        }
+        if (earliest == nullptr) return;
+
+        const Segment segment = earliest->waiting.front();
+        earliest->waiting.pop_front();
+        timeline_.Append(earliest->id, segment.line_count);
+    }
 }
 
 }  // namespace taildex::session

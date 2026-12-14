@@ -300,19 +300,6 @@ TEST_CASE("a row whose text cannot be read says why and keeps what the index kno
     CHECK(read.rows[0].level == Level::kError);
 }
 
-TEST_CASE("a session takes one stream for now") {
-    Session session;
-
-    const std::optional<taildex::session::StreamId> first =
-        session.AddStream("a", std::make_unique<MemorySource>("x\n"), StreamOptions{});
-    const std::optional<taildex::session::StreamId> second =
-        session.AddStream("b", std::make_unique<MemorySource>("y\n"), StreamOptions{});
-
-    CHECK(first.has_value());
-    CHECK_FALSE(second.has_value());
-    CHECK(session.Streams().size() == 1);
-}
-
 TEST_CASE("what a session holds for a flood grows with its lines and with nothing else") {
     const taildex::synth::GeneratedLog short_flood = taildex::synth::Generate(taildex::synth::FloodSpec(300));
     const taildex::synth::GeneratedLog long_flood = taildex::synth::Generate(taildex::synth::FloodSpec(1200));

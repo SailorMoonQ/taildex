@@ -38,6 +38,7 @@ add_executable(taildex_tests
     line_table_test.cpp
     line_text_test.cpp
     memory_source_test.cpp
+    merge_test.cpp
     record_test.cpp
     session_test.cpp
     synthetic_log_test.cpp

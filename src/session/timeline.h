@@ -7,20 +7,28 @@
 // A view's rows are lines of its streams, put in one order. The timeline is
 // that order and nothing else: for a row number, the stream and the line.
 //
-// IT ONLY GROWS AT ITS END. Rows are never put in between rows and never
-// moved, so a row number names the same line for as long as the timeline is
-// not cleared, and what has changed since somebody last looked is how much
-// longer it is.
+// IT ONLY GROWS AT ITS END, and a stream's lines enter it in the stream's own
+// order with none left out. So a row number names the same line for as long as
+// the timeline is not cleared, what has changed since somebody last looked is
+// how much longer it is, and a line never has to be named: it is the next one
+// of its stream.
 //
-// It is kept as RUNS, a count of consecutive lines of one stream, so the rows
-// of a stream that nothing interleaves with cost nothing: a view of one stream
-// is one run however long the stream grows.
+// It is kept as RUNS, a count of consecutive lines of one stream. The rows of
+// a stream that nothing interleaves with are one run however long the stream
+// grows. Runs are kept in blocks of kRunsPerBlock; a full block is packed with
+// the narrowest widths that hold its stream numbers and its counts, and
+// carries how many lines of each stream came before it. A run of one line of
+// one of a few hundred streams costs two bytes, so streams whose records
+// alternate line by line cost about as much again as their indexes do.
 //
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace taildex::session {
+
+inline constexpr std::size_t kRunsPerBlock = 256;
 
 // Where a row is: a line of a stream.
 struct Place {
@@ -37,9 +45,8 @@ struct RunOfRows {
 
 class Timeline {
  public:
-    // `line_count` more rows at the end: the lines of `stream` from
-    // `first_line` on.
-    void Append(std::uint32_t stream, std::uint64_t first_line, std::uint64_t line_count);
+    // `line_count` more rows at the end: the next lines of `stream`.
+    void Append(std::uint32_t stream, std::uint64_t line_count);
 
     [[nodiscard]] std::uint64_t RowCount() const;
 
@@ -55,16 +62,50 @@ class Timeline {
     [[nodiscard]] std::size_t MemoryBytes() const;
 
  private:
-    struct Run {
+    // A full block. `packed` holds, one after the other: for each of
+    // `stream_count` streams, how many of its lines came before the block
+    // (eight bytes each); kRunsPerBlock stream numbers of `stream_width`
+    // bytes; kRunsPerBlock line counts of `count_width` bytes.
+    struct Block {
         std::uint64_t first_row = 0;
-        std::uint64_t first_line = 0;
-        std::uint64_t line_count = 0;
-        std::uint32_t stream = 0;
+        std::unique_ptr<std::uint8_t[]> packed;
+        std::uint32_t stream_count = 0;
+        std::uint8_t stream_width = 0;
+        std::uint8_t count_width = 0;
     };
 
-    [[nodiscard]] const Run& RunHolding(std::uint64_t row) const;
+    struct Run {
+        std::uint32_t stream = 0;
+        std::uint64_t line_count = 0;
+    };
 
-    std::vector<Run> runs_;
+    // A run as it is stored, with where it is.
+    struct StoredRun {
+        std::size_t block = 0;
+        std::size_t index = 0;
+        std::uint64_t first_row = 0;
+        std::uint64_t first_line = 0;
+        Run run;
+    };
+
+    [[nodiscard]] std::uint64_t FirstRow(std::size_t block) const;
+    [[nodiscard]] Run RunIn(std::size_t block, std::size_t index) const;
+    // How many lines of `stream` came before `block`.
+    [[nodiscard]] std::uint64_t LinesBefore(std::size_t block, std::uint32_t stream) const;
+    [[nodiscard]] StoredRun Find(std::uint64_t row) const;
+    void Seal();
+
+    std::vector<Block> sealed_;
+    std::size_t packed_bytes_ = 0;
+
+    // The block still being filled, unpacked, and how many lines of each
+    // stream came before it.
+    std::vector<Run> open_;
+    std::uint64_t open_first_row_ = 0;
+    std::vector<std::uint64_t> open_lines_before_;
+
+    // How many lines of each stream are rows.
+    std::vector<std::uint64_t> lines_placed_;
     std::uint64_t row_count_ = 0;
 };
 

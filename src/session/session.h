@@ -30,8 +30,25 @@
 // so one that arrives late is known for what it is. Whether a list sticks to
 // its last row as rows arrive is the business of whoever draws it.
 //
-// ONE STREAM FOR NOW. Putting the rows of several streams in one order by
-// time is the next step; until then a session takes one stream.
+// SEVERAL STREAMS IN ONE VIEW are put in order of time, a record at a time: a
+// record and the lines under it stay together, and a record goes before
+// another when its time is earlier, or the same and its stream was added
+// first. A stream keeps its own order whatever its times say. A record that
+// gave no time goes with the record before it in its stream, so a stream that
+// never writes a time comes before the ones that do.
+//
+// That is the order of what was there to be read. Whatever is on disk when a
+// session starts comes out in that order however the reading is cut into
+// polls: a row is placed only once every stream has been read far enough to
+// know nothing of it belongs earlier. Once the streams are read up and still
+// growing, rows are placed as they come, and a line that turns up late (a
+// stream read after the others, the last lines of a record written a moment
+// after its first) goes at the end. The view only changes at its ends.
+//
+// So a stream that is far behind holds the others back: their rows wait until
+// it has been read up to their time. A poll spends its budget on the stream
+// the order is waiting for, a slice at a time, so no more than a slice of any
+// stream is ever read ahead of the view.
 //
 #include <cstddef>
 #include <cstdint>
@@ -124,9 +141,9 @@ class Session {
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
 
-    // Nothing, and the source is dropped, when the session has a stream
-    // already: see ONE STREAM FOR NOW.
-    std::optional<StreamId> AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options);
+    // One more stream in the view. A stream added to a view that has rows
+    // joins at its end: what it holds is placed as it is read.
+    StreamId AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options);
 
     // Look at every stream and read up to `budget_bytes` of what is new.
     ViewState Poll(std::size_t budget_bytes);
@@ -151,6 +168,13 @@ class Session {
 
     void StartNewGeneration();
     [[nodiscard]] Row ReadRow(std::uint64_t row);
+    // Look at `stream` and read up to `budget_bytes` of it. True when it was
+    // found to be another stream, and the generation was started over.
+    bool ReadStream(Stream& stream, std::size_t budget_bytes);
+    // The stream to read next, or nothing when none needs reading.
+    [[nodiscard]] Stream* NextToRead();
+    // Place every row whose place is known.
+    void PlaceRows();
 
     std::vector<std::unique_ptr<Stream>> streams_;
     Timeline timeline_;

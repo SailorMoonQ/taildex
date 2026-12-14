@@ -3,7 +3,7 @@
 //
 // taildex-bench-index - what indexing a log costs, and what it buys.
 //
-//   taildex-bench-index [packed|plain|streams|open] [seconds, default 3600] [flood|steady]
+//   taildex-bench-index [packed|plain|streams|open|merged] [seconds, default 3600] [flood|steady]
 //
 // It writes the log to a file of its own under the temporary directory, so
 // that the text is on disk and not in this process, and then measures one
@@ -24,6 +24,11 @@
 //            view, with the file in the page cache and again after the
 //            kernel was asked to drop it, which is what "index only while
 //            somebody is looking" pays every time somebody starts to look
+//
+//   merged   what a view of several streams costs on top of their indexes:
+//            four logs of the given shape written over the same seconds, so
+//            that their records interleave as finely as records can, and
+//            then one flood beside three steady logs
 //
 // One thing a run, because the resident memory of the second would be
 // measured on a heap the first had already grown.
@@ -433,6 +438,72 @@ int OpenOnce(const LogFile& log, const char* what) {
     return 0;
 }
 
+// Several logs in one view, read to the end.
+int MergeOnce(const std::vector<taildex::synth::Spec>& specs, const char* what) {
+    using namespace std::chrono_literals;
+    constexpr std::size_t kPollBudgetBytes = 1024 * 1024;
+
+    std::vector<std::unique_ptr<LogFile>> files;
+    std::uint64_t lines = 0;
+    std::size_t bytes = 0;
+    for (const taildex::synth::Spec& spec : specs) {
+        files.push_back(std::make_unique<LogFile>(spec));
+        if (!files.back()->Written()) {
+            std::fprintf(stderr, "taildex-bench-index: could not write a log file\n");
+            return kExitFailed;
+        }
+        lines += files.back()->Lines();
+        bytes += files.back()->Bytes();
+    }
+
+    const std::size_t resident_before = ResidentBytes();
+    taildex::session::Session session;
+    for (const std::unique_ptr<LogFile>& file : files) {
+        taildex::session::StreamOptions options;
+        options.format = taildex::format::PythonLoggingFormat(0s);
+        session.AddStream("log", std::make_unique<FileSource>(file->Path()), options);
+    }
+
+    const Clock::time_point started = Clock::now();
+    taildex::session::ViewState state = session.Poll(kPollBudgetBytes);
+    while (!state.caught_up) state = session.Poll(kPollBudgetBytes);
+    const double seconds = SecondsSince(started);
+    const std::size_t resident_after = ResidentBytes();
+
+    if (state.end_row != lines) {
+        std::fprintf(stderr, "taildex-bench-index: the view has %llu rows of %llu\n",
+                     static_cast<unsigned long long>(state.end_row), static_cast<unsigned long long>(lines));
+        return kExitFailed;
+    }
+
+    const double rows = static_cast<double>(lines);
+    std::printf("%-28s %zu streams, %.1f MiB, %llu rows, in the view after %.2f s (%.0f MiB/s)\n", what,
+                specs.size(), static_cast<double>(bytes) / kBytesPerMebibyte,
+                static_cast<unsigned long long>(lines), seconds,
+                static_cast<double>(bytes) / kBytesPerMebibyte / seconds);
+    std::printf("%-28s %.2f bytes/row by its own count, %.2f resident\n", "",
+                static_cast<double>(session.MemoryBytes()) / rows,
+                static_cast<double>(resident_after - resident_before) / rows);
+    return 0;
+}
+
+int MeasureMerged(int seconds, std::string_view shape) {
+    const taildex::synth::Spec one =
+        shape == "flood" ? taildex::synth::FloodSpec(seconds) : taildex::synth::SteadySpec(seconds);
+
+    // The same seconds in every log, and another seed in each so that they
+    // are not the same text.
+    std::vector<taildex::synth::Spec> alike(4, one);
+    for (std::size_t i = 0; i < alike.size(); ++i) alike[i].seed = i + 1;
+    const int interleaved = MergeOnce(alike, "four alike, interleaved");
+    if (interleaved != 0) return interleaved;
+
+    std::vector<taildex::synth::Spec> mixed(4, taildex::synth::SteadySpec(seconds));
+    mixed[0] = taildex::synth::FloodSpec(seconds);
+    for (std::size_t i = 0; i < mixed.size(); ++i) mixed[i].seed = i + 1;
+    return MergeOnce(mixed, "a flood beside three steady");
+}
+
 int MeasureOpen(const LogFile& log) {
     const int warm = OpenOnce(log, "open, file in page cache");
     if (warm != 0) return warm;
@@ -457,15 +528,17 @@ int main(int argc, char** argv) {
         const std::from_chars_result parsed = std::from_chars(text.data(), end, flood_seconds);
         if (parsed.ec != std::errc() || parsed.ptr != end) flood_seconds = 0;
     }
-    const bool known_way = way == "packed" || way == "plain" || way == "streams" || way == "open";
+    const bool known_way =
+        way == "packed" || way == "plain" || way == "streams" || way == "open" || way == "merged";
     const bool known_shape = shape == "flood" || shape == "steady";
     if (argc > 4 || flood_seconds <= 0 || !known_way || !known_shape) {
         std::fprintf(stderr,
-                     "usage: taildex-bench-index [packed|plain|streams|open] [seconds] [flood|steady]\n");
+                     "usage: taildex-bench-index [packed|plain|streams|open|merged] [seconds] [flood|steady]\n");
         return kExitUsage;
     }
 
     if (way == "streams") return MeasureStreams();
+    if (way == "merged") return MeasureMerged(flood_seconds, shape);
 
     const LogFile flood(shape == "flood" ? taildex::synth::FloodSpec(flood_seconds)
                                          : taildex::synth::SteadySpec(flood_seconds));
