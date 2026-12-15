@@ -60,6 +60,13 @@ message(STATUS "taildex headers compiled alone: ${header_count}")
 add_library(headers_alone OBJECT ${header_sources})
 target_link_libraries(headers_alone PRIVATE taildex::taildex)
 
+# Which version the library says it is, for the script to hold against the
+# package's.
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/version.cpp
+    "#include <iostream>\n#include <taildex/version.h>\nint main() { std::cout << taildex::Version() << '\\n'; }\n")
+add_executable(version ${CMAKE_CURRENT_BINARY_DIR}/version.cpp)
+target_link_libraries(version PRIVATE taildex::taildex)
+
 # The examples.
 add_executable(tail ${TAILDEX_EXAMPLES_DIR}/core/tail.cpp)
 target_link_libraries(tail PRIVATE taildex::taildex)

@@ -18,7 +18,8 @@
 #   installed, then found     the examples build as the projects they are,
 #                             from their own CMakeLists.txt, against a scratch
 #                             install; every installed header compiles alone;
-#                             the programs run and say what they should.
+#                             the programs run and say what they should; the
+#                             library and its package say the same version.
 #   added as a subdirectory   the same sources build against the source tree,
 #                             and nothing but the library came along.
 set -eu
@@ -132,13 +133,21 @@ headers=$(sed -n 's/^-- taildex headers compiled alone: //p' "$scratch/said.txt"
 quietly "$cmake" --build "$scratch/found"
 check_programs "$scratch/found"
 
+# The library and its package say the same version.
+linked=$("$scratch/found/version")
+packaged=$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")$/\1/p' "$scratch"/prefix/lib*/cmake/taildex/taildexConfigVersion.cmake)
+if [ -z "$linked" ] || [ "$linked" != "$packaged" ]; then
+    echo "FAIL: the library says it is version '$linked' and its package '$packaged'" >&2
+    exit 1
+fi
+
 if [ "$with_qt" = ON ]; then
     quietly "$cmake" -S "$source_dir/examples/page" -B "$scratch/page" -DCMAKE_PREFIX_PATH="$scratch/prefix"
     quietly "$cmake" --build "$scratch/page"
     check_page "$scratch/page/log_page"
 fi
 
-echo "find_package: an installed taildex builds and runs the examples; $headers headers compile alone (Qt adapter: $with_qt)"
+echo "find_package: an installed taildex $linked builds and runs the examples; $headers headers compile alone (Qt adapter: $with_qt)"
 
 # ------------------------------------------------- added as a subdirectory
 #
