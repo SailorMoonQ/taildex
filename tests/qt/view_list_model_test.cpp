@@ -268,6 +268,57 @@ TEST_CASE("a model that is destroyed has its view dropped") {
     CHECK(far.responder.Views().front().asker == second->Asker());
 }
 
+TEST_CASE("when a tick leaves nothing to do the model holds all of its view, and a page the last counts") {
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 3'000; ++line) lines += (line % 7 == 0 ? "E line " : "I line ") + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    // A drive that reads little and one drive a tick: reading the stream and
+    // then filling the filtered view take many ticks each.
+    LocalViewsOptions options = Local::Options();
+    options.budget = DriveBudget{2'048, 2'048};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    // A page: it reads the counts each time the model has heard.
+    std::optional<taildex::Counts> counts_read;
+    QObject::connect(model.get(), &ViewListModel::heard, [&model, &counts_read] { counts_read = model->CountsSoFar(); });
+
+    // A filter set while the stream is still being read, and then ticks
+    // until one says that nothing is left to do.
+    views.Tick();
+    model->SetFilter(OnlyErrors());
+    int ticks = 0;
+    do {
+        views.Tick();
+        ++ticks;
+    } while (!views.HasNothingToDo() && ticks < 10'000);
+
+    std::vector<std::string> texts;
+    for (int row = 0; row < model->rowCount(); ++row) texts.push_back(TextAt(*model, row));
+    REQUIRE(views.HasNothingToDo());
+    CHECK(ticks > 10);
+    CHECK(model->caughtUp());
+    CHECK(texts == far.Texts(OnlyErrors()));
+    CHECK(texts.size() == 429);
+    REQUIRE(counts_read.has_value());
+    CHECK(counts_read->end_row == 3'000);
+    CHECK(counts_read->by_level[LevelIndex(Level::kError)] == 429);
+    CHECK(counts_read->by_level[LevelIndex(Level::kInfo)] == 2'571);
+
+    // And a filter set when all is quiet: the tick that takes it across has
+    // something to do, so the same wait ends with the whole of the new view.
+    model->SetFilter(taildex::Filter{});
+    int ticks_after = 0;
+    do {
+        views.Tick();
+        ++ticks_after;
+    } while (!views.HasNothingToDo() && ticks_after < 10'000);
+
+    CHECK(ticks_after > 1);
+    CHECK(model->rowCount() == 3'000);
+    CHECK(TextAt(*model, 2'999) == "I line 2999");
+}
+
 TEST_CASE("while something is behind, ticks follow one another and a log is read without waiting for the next") {
     int argc = 1;
     char name[] = "taildex_qt_tests";

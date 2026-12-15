@@ -866,6 +866,13 @@ the cleaning (no escape left, well-formed, and unchanged by cleaning again).
 Twenty-three bugs planted in the formats, the timestamps, the cleaning and
 the record folding were each caught by a test.
 
+The README tells a page how to know that everything has been read: a tick
+that leaves nothing to do. What it promises of that moment is a test: with a
+stream read a little at a time and a filter set meanwhile, and again with a
+filter set when all was quiet, the model then holds all of its view and a
+page that reads the counts each time the model has heard holds the last
+ones. Three bugs planted against it were caught.
+
 The interface is held from outside; see [The interface](#the-interface).
 The check was shown to fail with a header under `include/` that included one
 under `src/`, which the build of taildex itself does not notice, and the
