@@ -289,17 +289,18 @@ TEST_CASE("while something is behind, ticks follow one another and a log is read
     QObject::connect(&views, &LocalViews::ticked, [&ticks] { ++ticks; });
 
     views.Tick();
-    const bool caught_up_after_one = views.IsCaughtUp();
+    const bool done_after_one = views.HasNothingToDo();
     views.Start();
-    for (int turn = 0; turn < 2'000 && !views.IsCaughtUp(); ++turn) QTest::qWait(1);
+    for (int turn = 0; turn < 2'000 && !views.HasNothingToDo(); ++turn) QTest::qWait(1);
     const int ticks_to_catch_up = ticks;
     QTest::qWait(30);
 
-    CHECK_FALSE(caught_up_after_one);
-    CHECK(views.IsCaughtUp());
+    CHECK_FALSE(done_after_one);
+    CHECK(views.HasNothingToDo());
+    CHECK(model->caughtUp());
     CHECK(model->rowCount() == 20'000);
     CHECK(ticks_to_catch_up > 2);
-    // Caught up, the next tick is an hour away.
+    // With nothing to do, the next tick is an hour away.
     CHECK(ticks <= ticks_to_catch_up + 1);
 }
 
@@ -314,13 +315,42 @@ TEST_CASE("a tick with time to work goes on driving until nothing is behind") {
     LocalViews views(far.responder, options);
     const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
 
+    const taildex::qt_testing::Signals sent(*model);
+
+    // The first tick's question makes the view; the second fills it.
+    views.Tick();
+    const bool done_once_the_view_was_made = views.HasNothingToDo();
     views.Tick();
 
-    CHECK(views.IsCaughtUp());
+    // A view that was just made has everything to look at.
+    CHECK_FALSE(done_once_the_view_was_made);
+    CHECK(views.HasNothingToDo());
     CHECK(model->rowCount() == 20'000);
+    // Many drives, and the model told once at the end of each tick.
+    CHECK(sent.insertions == 1);
 }
 
-TEST_CASE("something is behind while the session has more to read, or a model's view more to look at") {
+TEST_CASE("a model that was refused, and a stream that cannot be read, leave nothing to do") {
+    Far far;
+    far.sources[0]->Append("I one\nI two\n");
+    far.sources[1]->MakeUnreadable("permission denied");
+    LocalViews views(far.responder);
+    const std::unique_ptr<ViewListModel> unreadable_keeps_it_behind(views.NewModel(nullptr));
+    const std::unique_ptr<ViewListModel> refused(views.NewModel(nullptr));
+    Filter too_many_words;
+    too_many_words.words.assign(33, "word");
+    refused->SetFilter(too_many_words);
+
+    for (int tick = 0; tick < 4; ++tick) views.Tick();
+
+    // Neither model has caught up, and neither ever will.
+    CHECK_FALSE(unreadable_keeps_it_behind->caughtUp());
+    CHECK(unreadable_keeps_it_behind->rowCount() == 2);
+    CHECK(refused->WhyRefused() == taildex::session::Refusal::kFilterTooLarge);
+    CHECK(views.HasNothingToDo());
+}
+
+TEST_CASE("there is something to do while the session has more to read, or a model's view more to look at") {
     Far far;
     std::string lines;
     for (int line = 0; line < 2'000; ++line) lines += "I line " + std::to_string(line) + "\n";
@@ -332,10 +362,10 @@ TEST_CASE("something is behind while the session has more to read, or a model's 
 
     // No model at all, and a session that has read a little.
     views.Tick();
-    const bool caught_up_with_the_session_behind = views.IsCaughtUp();
+    const bool done_with_the_session_behind = views.HasNothingToDo();
     views.SetBudget(DriveBudget{kNoBudget, 100});
     views.Tick();
-    const bool caught_up_with_no_model = views.IsCaughtUp();
+    const bool done_with_no_model = views.HasNothingToDo();
     // The session is read up; a view with a word to look for is not.
     const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
     Filter with_a_word;
@@ -343,15 +373,15 @@ TEST_CASE("something is behind while the session has more to read, or a model's 
     model->SetFilter(with_a_word);
     views.Tick();
     views.Tick();
-    const bool caught_up_with_the_view_behind = views.IsCaughtUp();
+    const bool done_with_the_view_behind = views.HasNothingToDo();
     views.SetBudget(DriveBudget{kNoBudget, kNoBudget});
     views.Tick();
     views.Tick();
 
-    CHECK_FALSE(caught_up_with_the_session_behind);
-    CHECK(caught_up_with_no_model);
-    CHECK_FALSE(caught_up_with_the_view_behind);
-    CHECK(views.IsCaughtUp());
+    CHECK_FALSE(done_with_the_session_behind);
+    CHECK(done_with_no_model);
+    CHECK_FALSE(done_with_the_view_behind);
+    CHECK(views.HasNothingToDo());
     CHECK(model->rowCount() == 2'000);
 }
 
@@ -372,7 +402,22 @@ TEST_CASE("a tick with no time to work drives once, however far behind") {
 
     CHECK(model->rowCount() > 0);
     CHECK(model->rowCount() < 2'000);
-    CHECK_FALSE(views.IsCaughtUp());
+    CHECK_FALSE(views.HasNothingToDo());
+}
+
+TEST_CASE("when the maker of models goes, the views of the models that are left are dropped") {
+    Far far;
+    auto views = std::make_unique<LocalViews>(far.responder);
+    std::unique_ptr<ViewListModel> destroyed_first(views->NewModel(nullptr));
+    const std::unique_ptr<ViewListModel> left(views->NewModel(nullptr));
+    views->Tick();
+    destroyed_first.reset();
+    const std::size_t views_before = far.responder.Views().size();
+
+    views.reset();
+
+    CHECK(views_before == 1);
+    CHECK(far.responder.Views().empty());
 }
 
 TEST_CASE("the tick is a timer that can be paused") {

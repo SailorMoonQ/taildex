@@ -136,7 +136,10 @@ std::uint64_t AwkwardNumber(std::uint8_t pick, std::uint64_t end_row) {
 class ExchangeRun {
  public:
     ExchangeRun()
-        : filters_(Filters()), responder_(session_, FarOptions()), wire_(responder_), mirror_(kAsker, NearOptions()) {
+        : filters_(Filters()),
+          responder_(session_, FarOptions()),
+          wire_(responder_),
+          mirror_(std::make_unique<ViewMirror>(kAsker, NearOptions())) {
         for (MemorySource*& source : sources_) {
             StreamOptions options;
             options.format = std::make_shared<LetterLevels>();
@@ -148,7 +151,7 @@ class ExchangeRun {
         for (std::size_t filter = 0; filter < filters_.size(); ++filter) {
             oracles_[filter] = std::make_unique<View>(session_, filters_[filter]);
         }
-        shown_ = mirror_.State();
+        shown_ = mirror_->State();
     }
 
     std::string Run(std::string_view script) {
@@ -211,10 +214,30 @@ class ExchangeRun {
             case 13:
                 return Lose(bytes);
             case 14:
-                return bytes.Next() % 4 == 0 ? responder_.Drop(kAsker) : ReadTheRest(bytes);
+                return DropReplaceOrReadTheRest(bytes);
             case 15:
                 return AskAsAStranger(bytes);
         }
+    }
+
+    void DropReplaceOrReadTheRest(Bytes& bytes) {
+        const std::uint8_t pick = bytes.Next();
+        if (pick % 8 == 0) return responder_.Drop(kAsker);
+        if (pick % 8 == 1) return ReplaceTheMirror(bytes.Next());
+
+        ReadTheRest(bytes);
+    }
+
+    // Whoever was looking goes, and somebody else takes the name: a mirror
+    // that counts its questions and its filters from the start again, and
+    // may be handed answers that were on their way to the one before it.
+    void ReplaceTheMirror(std::uint8_t pick) {
+        mirror_ = std::make_unique<ViewMirror>(kAsker, NearOptions());
+        filter_ = 0;
+        if (pick % 2 == 0) ChangeFilter(pick / 2);
+
+        shown_ = mirror_->State();
+        given_.clear();
     }
 
     void Write(Bytes& bytes) {
@@ -265,23 +288,23 @@ class ExchangeRun {
 
     void ChangeFilter(std::uint8_t pick) {
         filter_ = pick % filters_.size();
-        mirror_.SetFilter(filters_[filter_]);
+        mirror_->SetFilter(filters_[filter_]);
     }
 
     void Read(Bytes& bytes) {
-        const ViewState state = mirror_.State();
+        const ViewState state = mirror_->State();
         const std::uint64_t rows = state.end_row - state.first_row;
         const std::uint64_t first_row = state.first_row + (bytes.Next() * 7ULL) % (rows + 1);
         const std::size_t max_rows = bytes.Next() % 80;
 
         // Now and then, of a generation that is gone.
         if (max_rows == 79) {
-            const RowsHere gone = mirror_.Rows(state.generation - 1, first_row, max_rows);
+            const RowsHere gone = mirror_->Rows(state.generation - 1, first_row, max_rows);
             if (!gone.stale || !gone.rows.empty()) Fail("rows of a generation that is gone were given");
             return;
         }
 
-        CheckRows(mirror_.Rows(state.generation, first_row, max_rows), first_row, max_rows);
+        CheckRows(mirror_->Rows(state.generation, first_row, max_rows), first_row, max_rows);
     }
 
     void CheckRows(const RowsHere& here, std::uint64_t first_row, std::size_t max_rows) {
@@ -307,19 +330,19 @@ class ExchangeRun {
     }
 
     void AskAQuestion() {
-        if (std::optional<Question> question = mirror_.TakeQuestion()) wire_.Send(std::move(*question));
+        if (std::optional<Question> question = mirror_->TakeQuestion()) wire_.Send(std::move(*question));
     }
 
     void DeliverAnAnswer(std::size_t place, Again again) {
         const std::optional<Answer> answer = wire_.DeliverAnswer(place, again);
         if (!answer) return;
 
-        CheckArrived(mirror_.Accept(*answer));
+        CheckArrived(mirror_->Accept(*answer));
     }
 
     // The rows that are said to have arrived are in the view, in order.
     void CheckArrived(const Accepted& accepted) {
-        const ViewState state = mirror_.State();
+        const ViewState state = mirror_->State();
         std::uint64_t end_of_last = 0;
         for (const RowRange& range : accepted.rows_arrived) {
             if (range.row_count == 0) return Fail("an empty range of rows arrived");
@@ -337,26 +360,26 @@ class ExchangeRun {
 
         // Half the time the asker is told, as by a request that failed.
         const std::optional<std::uint64_t> lost = wire_.LoseQuestion(pick / 2);
-        if (lost && pick % 4 == 1) mirror_.Lost(*lost);
+        if (lost && pick % 4 == 1) mirror_->Lost(*lost);
     }
 
     // The record of a row, the counts and the streams, read through the
     // mirror.
     void ReadTheRest(Bytes& bytes) {
-        const ViewState state = mirror_.State();
+        const ViewState state = mirror_->State();
         const std::uint64_t row = state.first_row + bytes.Next();
 
-        const std::optional<RecordRows> record = mirror_.RecordOf(state.generation, row);
+        const std::optional<RecordRows> record = mirror_->RecordOf(state.generation, row);
         if (record) {
             const bool holds_the_row = row >= record->first_row && row - record->first_row < record->row_count;
             if (!holds_the_row) Fail("the record given for a row does not hold it");
             if (row >= state.end_row) Fail("a record was given for a row outside the view");
         }
 
-        const std::optional<Counts> counts = mirror_.CountsSoFar();
+        const std::optional<Counts> counts = mirror_->CountsSoFar();
         if (counts && counts->by_stream.size() > sources_.size()) Fail("counts of streams that do not exist");
 
-        const std::optional<std::vector<StreamState>> streams = mirror_.Streams();
+        const std::optional<std::vector<StreamState>> streams = mirror_->Streams();
         if (streams && streams->size() != sources_.size()) Fail("the streams are not the session's");
     }
 
@@ -441,7 +464,7 @@ class ExchangeRun {
 
     // A view only changes at its ends.
     void CheckTheEnds() {
-        const ViewState state = mirror_.State();
+        const ViewState state = mirror_->State();
         if (state.generation < shown_.generation) Fail("the mirror went back to an earlier generation");
         if (state.first_row > state.end_row) Fail("the mirror begins after its end");
 
@@ -452,7 +475,7 @@ class ExchangeRun {
         }
         shown_ = state;
 
-        if (mirror_.MemoryBytes() > 1024 * 1024) Fail("the mirror holds more than its rows can account for");
+        if (mirror_->MemoryBytes() > 1024 * 1024) Fail("the mirror holds more than its rows can account for");
     }
 
     // One round on a wire that behaves: what is on its way arrives, the
@@ -460,7 +483,7 @@ class ExchangeRun {
     void GoodRound() {
         Drive(kNoBudget, kNoBudget);
 
-        for (const Answer& answer : wire_.DeliverEverything()) CheckArrived(mirror_.Accept(answer));
+        for (const Answer& answer : wire_.DeliverEverything()) CheckArrived(mirror_->Accept(answer));
         AskAQuestion();
         CheckTheEnds();
     }
@@ -471,7 +494,7 @@ class ExchangeRun {
 
         View& oracle = *oracles_[filter_];
         const std::vector<Row> expected = oracle.ReadRows(oracle.State().generation, 0, kNoBudget).rows;
-        const ViewState state = mirror_.State();
+        const ViewState state = mirror_->State();
         if (state.end_row - state.first_row != expected.size()) {
             return Fail("once quiet, the mirror has " + std::to_string(state.end_row - state.first_row) + " rows and the view " +
                         std::to_string(expected.size()));
@@ -487,10 +510,10 @@ class ExchangeRun {
     // Reads rows through the mirror until they are all there, and holds them
     // to the view's.
     void CheckAgainst(const std::vector<Row>& expected, std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
-        RowsHere here = mirror_.Rows(generation, first_row, max_rows);
+        RowsHere here = mirror_->Rows(generation, first_row, max_rows);
         for (int round = 0; round < 24 && IsLacking(here); ++round) {
             GoodRound();
-            here = mirror_.Rows(generation, first_row, max_rows);
+            here = mirror_->Rows(generation, first_row, max_rows);
         }
         if (here.stale) return Fail("once quiet, the mirror started another generation");
         if (IsLacking(here)) return Fail("once quiet, rows that were read never arrived");
@@ -517,7 +540,7 @@ class ExchangeRun {
     std::array<std::unique_ptr<View>, 4> oracles_;
     Responder responder_;
     BadWire wire_;
-    ViewMirror mirror_;
+    std::unique_ptr<ViewMirror> mirror_;
 
     std::size_t filter_ = 0;
     std::uint64_t lines_written_ = 0;
@@ -634,6 +657,13 @@ class MirrorRun {
         } else {
             answer.what = std::move(seen);
         }
+
+        // A view said to have a later filter than the mirror ever asked for
+        // was left so by whoever had its name before; the mirror counts on
+        // from there.
+        const Seen* told = std::get_if<Seen>(&answer.what);
+        const bool is_heard = told != nullptr && answer.protocol == session::kProtocol && told->asker == kAsker;
+        if (is_heard && told->filter_serial > filter_serial_) filter_serial_ = told->filter_serial + 1;
 
         CheckArrived(mirror_.Accept(answer));
     }

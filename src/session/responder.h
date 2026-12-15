@@ -87,6 +87,11 @@ class Responder {
     // view stands afterwards.
     ViewState Drive(const DriveBudget& budget);
 
+    // Driving again now would do nothing: the session has nothing to read
+    // and every view has looked at all of its rows. Not the same as having
+    // caught up; see Session::HasNothingToRead.
+    [[nodiscard]] bool HasNothingToDo() const;
+
     [[nodiscard]] std::vector<ViewHeld> Views() const;
 
     // Drops the view held for `asker`, if there is one.
@@ -97,6 +102,8 @@ class Responder {
 
     [[nodiscard]] Answer ReplyTo(const Look& look);
     [[nodiscard]] Answer ReplyTo(const Leave& leave);
+    // The filter `look` carries is to be applied to the view held.
+    [[nodiscard]] static bool IsAnotherFilter(const Look& look, const Held& held);
     [[nodiscard]] bool FilterIsTooLarge(const Filter& filter) const;
     [[nodiscard]] Held* Find(AskerId asker);
     // The rows of `view` that `look` asks for, as many as an answer takes.

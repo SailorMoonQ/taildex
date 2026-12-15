@@ -12,11 +12,16 @@
 //
 // HOW LONG A TICK WORKS. A log that is opened has to be read, and a tick that
 // read one budget's worth and then waited for the next would take minutes
-// over a large one. So while the session or a view is behind, a tick goes on
-// driving for LocalViewsOptions::work_for and the next tick follows at once,
-// with the thread's other events in between. Once everything has caught up
-// the ticks are LocalViewsOptions::tick apart again. This is the one place
-// taildex reads a clock.
+// over a large one. So while driving again would still read or look at
+// something, a tick goes on driving for LocalViewsOptions::work_for and the
+// next tick follows at once, with the thread's other events in between. Once
+// there is nothing to do the ticks are LocalViewsOptions::tick apart again.
+// That is asked of the responder and not of the models: a view that can
+// never catch up, because a stream cannot be read or its filter was refused,
+// leaves nothing to do. This is the one place taildex reads a clock.
+//
+// However many drives a tick makes, each model is told once, at its end: a
+// flood is one insertion a tick.
 //
 // A model made by NewModel() reads through to the responder: a row that is
 // read is there, and no row is ever empty. When the model is destroyed its
@@ -47,8 +52,8 @@ namespace taildex::qt {
 struct LocalViewsOptions {
     // How far apart ticks are when nothing is behind.
     std::chrono::milliseconds tick{100};
-    // How long a tick goes on driving while something is behind. Zero is one
-    // drive a tick, whatever is behind.
+    // How long a tick goes on driving while there is something to do. Zero
+    // is one drive a tick, whatever there is to do.
     std::chrono::milliseconds work_for{8};
     // What one drive may read and what each view may spend in it.
     session::DriveBudget budget{1024 * 1024, 1024 * 1024};
@@ -67,9 +72,13 @@ class LocalViews final : public QObject {
     // `responder` is borrowed and must outlive this.
     explicit LocalViews(session::Responder& responder, QObject* parent = nullptr);
     LocalViews(session::Responder& responder, const LocalViewsOptions& options, QObject* parent = nullptr);
+    // The views of the models that are left are dropped.
+    ~LocalViews() override;
 
     // A model of a view of the responder's session, owned by `parent`. It is
-    // up to date from the next tick on. It must be destroyed before this is.
+    // up to date from the next tick on. It reads from the responder, so it
+    // must be destroyed before the responder is; it may outlive this object,
+    // and then nothing brings it up to date any more.
     [[nodiscard]] ViewListModel* NewModel(QObject* parent);
 
     void Start();
@@ -81,9 +90,9 @@ class LocalViews final : public QObject {
     // One tick now. The timer calls this; a test can.
     void Tick();
 
-    // The session has read its streams up and every model's view has caught
-    // up, as of the last tick.
-    [[nodiscard]] bool IsCaughtUp() const;
+    // As of the last tick, driving again would read nothing and look at
+    // nothing; see Responder::HasNothingToDo.
+    [[nodiscard]] bool HasNothingToDo() const;
 
  signals:
     // A tick is done: the session was read and every model told.
@@ -91,16 +100,15 @@ class LocalViews final : public QObject {
 
  private:
     void Forget(session::AskerId asker);
-    // Drives once and brings every model up to date. True when the session
-    // and every model's view have caught up.
-    [[nodiscard]] bool DriveOnce();
+    // Carries each model's question to the responder and the answer back.
+    void TellTheModels();
 
     session::Responder& responder_;
     LocalViewsOptions options_;
     QTimer timer_;
     std::vector<QPointer<ViewListModel>> models_;
     session::AskerId next_asker_ = 0;
-    bool caught_up_ = false;
+    bool has_nothing_to_do_ = false;
 };
 
 }  // namespace taildex::qt

@@ -98,12 +98,20 @@ class RowsOfAnswer {
 }  // namespace
 
 struct Responder::Held {
-    Held(AskerId asker_id, std::uint64_t serial, Session& session, Filter filter)
-        : asker(asker_id), filter_serial(serial), view(session, std::move(filter)) {}
+    Held(AskerId asker_id, std::uint64_t serial, Session& session, const Filter& view_filter)
+        : asker(asker_id), filter_serial(serial), filter(view_filter), view(session, view_filter) {}
+
+    // Another filter for the view, and which of the asker's it is.
+    void SetFilter(std::uint64_t serial, const Filter& view_filter) {
+        filter_serial = serial;
+        filter = view_filter;
+        view.SetFilter(view_filter);
+    }
 
     AskerId asker = 0;
-    // Which of the asker's filters the view has.
+    // Which of the asker's filters the view has, and the filter.
     std::uint64_t filter_serial = 0;
+    Filter filter;
     View view;
     std::uint64_t drives_since_asked = 0;
 };
@@ -133,6 +141,14 @@ ViewState Responder::Drive(const DriveBudget& budget) {
     return state;
 }
 
+bool Responder::HasNothingToDo() const {
+    if (!session_.HasNothingToRead()) return false;
+
+    return std::all_of(views_.begin(), views_.end(), [](const std::unique_ptr<Held>& held) {
+        return held->view.HasLookedAtAll();
+    });
+}
+
 std::vector<ViewHeld> Responder::Views() const {
     std::vector<ViewHeld> views;
     for (const std::unique_ptr<Held>& held : views_) {
@@ -160,9 +176,13 @@ Answer Responder::ReplyTo(const Look& look) {
 
         views_.push_back(std::make_unique<Held>(look.asker, look.filter_serial, session_, look.filter));
         held = views_.back().get();
-    } else if (look.filter_serial > held->filter_serial) {
-        held->view.SetFilter(look.filter);
-        held->filter_serial = look.filter_serial;
+
+        // The asker may hold rows of a view some other responder made, on a
+        // session that gave out the same generations as this one. A view it
+        // is given new must not look like the one it holds.
+        if (held->view.State().generation == look.generation) held->SetFilter(look.filter_serial, look.filter);
+    } else if (IsAnotherFilter(look, *held)) {
+        held->SetFilter(look.filter_serial, look.filter);
     }
     held->drives_since_asked = 0;
 
@@ -193,6 +213,15 @@ Answer Responder::ReplyTo(const Leave& leave) {
     Answer answer;
     answer.what = Left{leave.asker};
     return answer;
+}
+
+bool Responder::IsAnotherFilter(const Look& look, const Held& held) {
+    if (look.filter_serial != held.filter_serial) return look.filter_serial > held.filter_serial;
+
+    // An asker counts its filters, so the same number is the same filter,
+    // unless this is another asker that took the name: one that counts from
+    // the start again and has come to the same number.
+    return look.filter != held.filter;
 }
 
 bool Responder::FilterIsTooLarge(const Filter& filter) const {

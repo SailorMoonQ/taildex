@@ -99,6 +99,42 @@ class Onlooker {
 
 }  // namespace
 
+TEST_CASE("a session has nothing to read once every stream is read up or cannot be read") {
+    Session session;
+    std::string text;
+    for (int line = 0; line < 500; ++line) text += "line " + std::to_string(line) + "\n";
+    auto unreadable = std::make_unique<MemorySource>("three\n");
+    MemorySource* const broken = unreadable.get();
+    session.AddStream("readable", std::make_unique<MemorySource>(text), StreamOptions{});
+    session.AddStream("unreadable", std::move(unreadable), StreamOptions{});
+    broken->MakeUnreadable("permission denied");
+
+    const bool before_any_poll = session.HasNothingToRead();
+    session.Poll(100);
+    const bool on_a_small_budget = session.HasNothingToRead();
+    const ViewState state = session.Poll(kNoBudget);
+    const bool when_read = session.HasNothingToRead();
+    session.AddStream("added later", std::make_unique<MemorySource>("late\n"), StreamOptions{});
+    const bool with_a_stream_not_looked_at = session.HasNothingToRead();
+    session.Poll(kNoBudget);
+
+    // It has not caught up, and never will: one stream cannot be read. But
+    // polling it again would do nothing.
+    CHECK_FALSE(before_any_poll);
+    CHECK_FALSE(on_a_small_budget);
+    CHECK_FALSE(state.caught_up);
+    CHECK(state.end_row == 500);
+    CHECK(when_read);
+    CHECK_FALSE(with_a_stream_not_looked_at);
+    CHECK(session.HasNothingToRead());
+}
+
+TEST_CASE("a session with no stream has nothing to read") {
+    const Session session;
+
+    CHECK(session.HasNothingToRead());
+}
+
 TEST_CASE("a session with no stream has an empty view") {
     Session session;
 

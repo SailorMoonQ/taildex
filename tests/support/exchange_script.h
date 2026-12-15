@@ -10,7 +10,8 @@
 // with some budget, the filter is changed, rows are read through the mirror,
 // a question sets out, a question or an answer arrives (perhaps to arrive
 // again), one is lost, the responder drops the mirror's view as if it had
-// been quiet too long, a stranger asks the responder for anything at all.
+// been quiet too long, the mirror is replaced by a new one of the same name,
+// a stranger asks the responder for anything at all.
 //
 // RunExchangeScript holds, after every step:
 //

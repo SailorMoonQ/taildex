@@ -234,6 +234,36 @@ TEST_CASE("a filter whose serial is not higher is left alone, so the same questi
     CHECK(after_older.state.end_row == 1);
 }
 
+TEST_CASE("under the same number, a filter that differs in any part is applied and the same filter is not") {
+    Far far;
+    far.Write("I one\nE two\n");
+    Look look = LookOf(kAsker);
+    look.filter.words = {"one"};
+    look.filter.streams_left_out = {1};
+    std::uint64_t generation = far.See(look).state.generation;
+    const auto starts_the_view_over = [&far, &generation](const Look& asked) {
+        const std::uint64_t now = far.See(asked).state.generation;
+        const bool started_over = now != generation;
+        generation = now;
+        return started_over;
+    };
+
+    const bool the_same_again = starts_the_view_over(look);
+    look.filter.words = {"two"};
+    const bool other_words = starts_the_view_over(look);
+    look.filter.streams_left_out = {0};
+    const bool other_streams = starts_the_view_over(look);
+    look.filter.levels[static_cast<std::size_t>(Level::kInfo)] = false;
+    const bool other_levels = starts_the_view_over(look);
+    const bool the_last_again = starts_the_view_over(look);
+
+    CHECK_FALSE(the_same_again);
+    CHECK(other_words);
+    CHECK(other_streams);
+    CHECK(other_levels);
+    CHECK_FALSE(the_last_again);
+}
+
 TEST_CASE("rows are given when the question is of the view's generation, and not when it is of another") {
     Far far;
     far.Write("I one\nI two\nI three\nI four\n");
@@ -534,6 +564,56 @@ TEST_CASE("a view that was dropped is made again by its asker's next question, w
     CHECK(after.state.generation != before.state.generation);
     CHECK(after.state.end_row == 2);
 }
+
+TEST_CASE("a view made for an asker never has the generation the asker says it holds") {
+    Far far;
+    std::uint64_t last_given = far.See(LookOf(1)).state.generation;
+    far.responder.Drop(1);
+
+    // The asker says it holds the very generation the next view would get.
+    for (int round = 0; round < 6; ++round) {
+        Look look = LookOf(2);
+        look.generation = last_given + 1;
+        const Seen seen = far.See(look);
+        far.responder.Drop(2);
+
+        INFO("round " << round);
+        CHECK(seen.state.generation != look.generation);
+        last_given = seen.state.generation;
+    }
+}
+
+TEST_CASE("a responder has nothing to do once its session has nothing to read and every view has looked at all its rows") {
+    Far far;
+    std::string text;
+    for (int line = 0; line < 200; ++line) text += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(text);
+    Look look = LookOf(kAsker);
+    look.filter = WithWord("line");
+
+    const bool with_nothing_read = far.responder.HasNothingToDo();
+    far.responder.Drive(DriveBudget{kNoBudget, 0});
+    const bool with_no_view = far.responder.HasNothingToDo();
+    far.See(look);
+    const bool with_a_view_not_advanced = far.responder.HasNothingToDo();
+    far.responder.Drive(DriveBudget{kNoBudget, 500});
+    const bool with_a_view_behind = far.responder.HasNothingToDo();
+    far.DriveToTheEnd();
+    const bool with_all_done = far.responder.HasNothingToDo();
+    // A stream that cannot be read keeps a view from having caught up, and
+    // leaves nothing to do all the same.
+    far.sources[1]->MakeUnreadable("permission denied");
+    far.DriveToTheEnd();
+
+    CHECK_FALSE(with_nothing_read);
+    CHECK(with_no_view);
+    CHECK_FALSE(with_a_view_not_advanced);
+    CHECK_FALSE(with_a_view_behind);
+    CHECK(with_all_done);
+    CHECK(far.responder.HasNothingToDo());
+    CHECK_FALSE(far.See(look).state.caught_up);
+}
+
 
 TEST_CASE("a drive reads the streams and gives every view the same budget of its own") {
     Far far;

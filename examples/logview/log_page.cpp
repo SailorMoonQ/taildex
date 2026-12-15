@@ -9,18 +9,34 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <QObject>
 #include <QString>
 #include <QStringList>
 
 #include "format/format.h"
+#include "session/exchange.h"
 #include "session/session.h"
 #include "session/view.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/source.h"
 
 namespace taildex::example {
 namespace {
+
+QString Said(session::Refusal why) {
+    switch (why) {
+        case session::Refusal::kUnknownProtocol:
+            return QStringLiteral("the two ends do not speak the same protocol");
+        case session::Refusal::kTooManyViews:
+            return QStringLiteral("too many views are open");
+        case session::Refusal::kFilterTooLarge:
+            return QStringLiteral("that is more words, or a longer word, than a filter takes");
+    }
+
+    return QString();
+}
 
 // What this process holds in memory, in kibibytes, as the kernel counts it.
 long ResidentKibibytes() {
@@ -107,6 +123,17 @@ void LogPage::RefreshStatus() {
                       .arg(of(format::Level::kError) + of(format::Level::kFatal))
                       .arg(of(format::Level::kWarn))
                       .arg(of(format::Level::kInfo));
+    }
+
+    // What keeps the page from showing what was asked of it comes first.
+    if (const std::optional<session::Refusal> refused = model_.WhyRefused()) status = Said(*refused);
+
+    const std::optional<std::vector<session::StreamState>> streams = model_.Streams();
+    for (const session::StreamState& stream : streams.value_or(std::vector<session::StreamState>{})) {
+        if (stream.condition != SourceCondition::kUnreadable) continue;
+
+        status += QStringLiteral("   cannot read %1: %2")
+                      .arg(QString::fromStdString(stream.name), QString::fromStdString(stream.error));
     }
 
     if (status == status_) return;

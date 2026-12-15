@@ -88,20 +88,23 @@ void View::SetFilter(Filter filter) {
 }
 
 ViewState View::State() const {
-    const ViewState session_state = session_.State();
-    const std::uint64_t session_rows = session_.Rows().RowCount();
-
-    // Nothing left to look at: every row is decided, or the only ones that
-    // are not are a record that waits for more of itself.
-    const bool waits_for_more = undecided_.rows_read > 0 && undecided_.first_row == looked_at_ &&
-                                looked_at_ + undecided_.rows_read == session_rows;
-    const bool looked_at_all = looked_at_ == session_rows || waits_for_more;
-
     ViewState state;
     state.generation = generation_;
     state.end_row = rows_.LineCount(kLetThrough);
-    state.caught_up = session_state.caught_up && session_state.generation == session_generation_ && looked_at_all;
+    state.caught_up = session_.State().caught_up && HasLookedAtAll();
     return state;
+}
+
+bool View::HasLookedAtAll() const {
+    // A session that started over has rows this view has not begun on.
+    if (session_.State().generation != session_generation_) return false;
+
+    // Nothing left to look at: every row is decided, or the only ones that
+    // are not are a record that waits for more of itself.
+    const std::uint64_t session_rows = session_.Rows().RowCount();
+    const bool waits_for_more = undecided_.rows_read > 0 && undecided_.first_row == looked_at_ &&
+                                looked_at_ + undecided_.rows_read == session_rows;
+    return looked_at_ == session_rows || waits_for_more;
 }
 
 RowsRead View::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {

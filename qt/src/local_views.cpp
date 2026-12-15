@@ -26,10 +26,18 @@ LocalViews::LocalViews(session::Responder& responder, const LocalViewsOptions& o
     connect(&timer_, &QTimer::timeout, this, &LocalViews::Tick);
 }
 
+LocalViews::~LocalViews() {
+    for (const QPointer<ViewListModel>& model : models_) {
+        if (model) responder_.Drop(model->Asker());
+    }
+}
+
 ViewListModel* LocalViews::NewModel(QObject* parent) {
     const session::AskerId asker = next_asker_++;
-    const session::AnswerNow answer_now = [this](const session::Question& question) {
-        return responder_.Reply(question);
+    // The responder and not this object: a model may outlive its maker.
+    session::Responder& responder = responder_;
+    const session::AnswerNow answer_now = [&responder](const session::Question& question) {
+        return responder.Reply(question);
     };
 
     auto* model = new ViewListModel(asker, options_.mirror, answer_now, parent);
@@ -57,33 +65,32 @@ void LocalViews::Tick() {
     QElapsedTimer worked;
     worked.start();
 
-    caught_up_ = DriveOnce();
-    while (!caught_up_ && worked.elapsed() < options_.work_for.count()) caught_up_ = DriveOnce();
+    responder_.Drive(options_.budget);
+    while (!responder_.HasNothingToDo() && worked.elapsed() < options_.work_for.count()) {
+        responder_.Drive(options_.budget);
+    }
+    TellTheModels();
 
-    // Behind: the next tick follows the thread's other events. Caught up:
-    // it waits its turn.
-    const std::chrono::milliseconds next = caught_up_ ? options_.tick : std::chrono::milliseconds(0);
+    // A question may have made a view or brought another filter, so this is
+    // asked after the models were told. Something to do: the next tick
+    // follows the thread's other events. Nothing: it waits its turn.
+    has_nothing_to_do_ = responder_.HasNothingToDo();
+    const std::chrono::milliseconds next = has_nothing_to_do_ ? options_.tick : std::chrono::milliseconds(0);
     if (timer_.intervalAsDuration() != next) timer_.setInterval(next);
 
     emit ticked();
 }
 
-bool LocalViews::IsCaughtUp() const { return caught_up_; }
+bool LocalViews::HasNothingToDo() const { return has_nothing_to_do_; }
 
-bool LocalViews::DriveOnce() {
-    bool caught_up = responder_.Drive(options_.budget).caught_up;
-
+void LocalViews::TellTheModels() {
     const auto is_gone = [](const QPointer<ViewListModel>& model) { return model.isNull(); };
     models_.erase(std::remove_if(models_.begin(), models_.end(), is_gone), models_.end());
 
     for (const QPointer<ViewListModel>& model : models_) {
         const std::optional<session::Question> question = model->TakeQuestion();
         if (question) model->Accept(responder_.Reply(*question));
-
-        caught_up = caught_up && model->caughtUp();
     }
-
-    return caught_up;
 }
 
 void LocalViews::Forget(session::AskerId asker) { responder_.Drop(asker); }

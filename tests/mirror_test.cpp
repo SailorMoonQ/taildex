@@ -610,6 +610,84 @@ TEST_CASE("when the other end no longer has the view, the next question makes it
     CHECK(ends.Read(0, 5) == Lines{"E bad"});
 }
 
+TEST_CASE("a mirror starts over when another responder, on another session, takes the place of the one it knew") {
+    // Two sessions made the same way give out the same generations, so the
+    // view the new responder makes would have the number the mirror holds.
+    Ends known;
+    known.WriteLines(10);
+    known.Settle();
+    const ViewState before = known.mirror.State();
+    Ends other;
+    other.Write("I other one\nI other two\nI other three\n");
+    const auto exchange = [&known, &other] {
+        const std::optional<Question> question = known.mirror.TakeQuestion();
+        REQUIRE(question.has_value());
+        known.mirror.Accept(other.responder.Reply(*question));
+    };
+
+    exchange();
+    other.Drive();
+    exchange();
+
+    CHECK(before.end_row == 10);
+    CHECK(known.mirror.State().generation == before.generation + 1);
+    CHECK(known.mirror.State().end_row == 3);
+    CHECK(known.Read(0, 5) == Lines{"I other one", "I other two", "I other three"});
+}
+
+TEST_CASE("a mirror that takes a name another used before it has its own filter applied") {
+    Ends ends;
+    ends.Write("I one\nE two\nI three\n");
+    ends.Settle();
+    ends.mirror.SetFilter(OnlyErrors());
+    ends.Settle();
+    ends.mirror.SetFilter(Filter{});
+    ends.Settle();
+    // The view is left at the first mirror's third filter. The next mirror's
+    // first is its own second.
+    ViewMirror next(kAsker, SmallOptions());
+    next.SetFilter(OnlyErrors());
+
+    for (int round = 0; round < 4; ++round) {
+        const std::optional<Question> question = next.TakeQuestion();
+        REQUIRE(question.has_value());
+        next.Accept(ends.responder.Reply(*question));
+        ends.Drive();
+    }
+
+    const taildex::session::RowsHere rows = next.Rows(next.State().generation, 0, 5);
+    REQUIRE(rows.rows.size() == 1);
+    REQUIRE(rows.rows.front().has_value());
+    CHECK(rows.rows.front()->text == "E two");
+}
+
+TEST_CASE("a mirror that takes a name whose view has the same number of filter and another filter has its own applied") {
+    Ends ends;
+    ends.Write("I one\nE two\nW three\n");
+    ends.Settle();
+    ends.mirror.SetFilter(OnlyErrors());
+    ends.Settle();
+    // The view is left at the first mirror's second filter, errors. The next
+    // mirror's second is another.
+    Filter only_warnings;
+    only_warnings.levels.fill(false);
+    only_warnings.levels[static_cast<std::size_t>(Level::kWarn)] = true;
+    ViewMirror next(kAsker, SmallOptions());
+    next.SetFilter(only_warnings);
+
+    for (int round = 0; round < 4; ++round) {
+        const std::optional<Question> question = next.TakeQuestion();
+        REQUIRE(question.has_value());
+        next.Accept(ends.responder.Reply(*question));
+        ends.Drive();
+    }
+
+    const taildex::session::RowsHere rows = next.Rows(next.State().generation, 0, 5);
+    REQUIRE(rows.rows.size() == 1);
+    REQUIRE(rows.rows.front().has_value());
+    CHECK(rows.rows.front()->text == "W three");
+}
+
 TEST_CASE("an answer about another asker's view, or another filter, is not taken") {
     ViewMirror mirror(kAsker, SmallOptions());
     Seen of_another_asker = SeenOf(5, 3);

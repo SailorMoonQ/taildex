@@ -184,6 +184,12 @@ class Session {
 
     [[nodiscard]] ViewState State() const;
 
+    // Polling again now would read nothing: as of the last poll every stream
+    // was read up, could not be read, or gave nothing when it was read. That
+    // is not the same as having caught up: a stream that cannot be read has
+    // not been.
+    [[nodiscard]] bool HasNothingToRead() const;
+
     // Up to `max_rows` rows of generation `generation` from `first_row` on;
     // fewer when the view ends first.
     [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);

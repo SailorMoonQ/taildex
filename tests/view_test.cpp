@@ -604,19 +604,23 @@ TEST_CASE("when the session starts over, a view is stale until it is advanced, a
     FillUp(streams.session, view);
     const ViewState before = view.State();
 
-    streams.sources[0]->Replace("t5 I new\n");
+    // As many rows as there were, so that only their being other rows tells.
+    streams.sources[0]->Replace("t5 I new\nt6 I newer\n");
     while (!streams.session.Poll(kNoBudget).caught_up) {
     }
     const RowsRead before_advancing = view.ReadRows(before.generation, 0, kEveryRow);
     const ViewState state_before_advancing = view.State();
+    const bool looked_at_all_before_advancing = view.HasLookedAtAll();
     while (!view.Advance(kNoBudget).caught_up) {
     }
 
     CHECK(before_advancing.stale);
     CHECK(before_advancing.rows.empty());
     CHECK_FALSE(state_before_advancing.caught_up);
+    CHECK_FALSE(looked_at_all_before_advancing);
+    CHECK(view.HasLookedAtAll());
     CHECK(view.State().generation != before.generation);
-    CHECK(RowsOf(view) == Rows{"0:t5 I new"});
+    CHECK(RowsOf(view) == Rows{"0:t5 I new", "0:t6 I newer"});
 }
 
 TEST_CASE("the record of a view's row is its rows in the view") {

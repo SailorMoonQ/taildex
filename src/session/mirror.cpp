@@ -410,7 +410,13 @@ void ViewMirror::AskNow() { Accept(answer_now_(Ask())); }
 Accepted ViewMirror::TakeSeen(const Seen& seen, const std::optional<Asked>& answered) {
     const bool is_asked = answered.has_value();
 
-    if (seen.asker != asker_ || seen.filter_serial != filter_serial_) return Accepted{};
+    if (seen.asker != asker_) return Accepted{};
+
+    // A view that has a later filter than any this mirror asked for was left
+    // so by whoever had this mirror's name before. Counting on from there is
+    // what gets this mirror's filter applied.
+    if (seen.filter_serial > filter_serial_) filter_serial_ = seen.filter_serial + 1;
+    if (seen.filter_serial != filter_serial_) return Accepted{};
     if (seen.state.generation == 0 || seen.state.first_row > seen.state.end_row) return Accepted{};
 
     // Only the answer to the question on its way may bring another

@@ -18,13 +18,16 @@ trap 'rm -rf "$dir"' EXIT
 "$loggen" --shape flood --seconds 600 > "$dir/flood.log"
 lines=$(wc -l < "$dir/flood.log")
 
+# The example quits by itself once the log is read; two minutes is for a
+# machine that is very slow, and running out of them is a failure.
+#
 # Qt and the font library keep what they allocated until the process ends,
 # which a leak checker reports; the example's own code is checked by the
 # adapter's tests.
 if ! ASAN_OPTIONS=detect_leaks=0 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-    "$example" --measure --quit-after 4 "$dir/flood.log" > "$dir/measured.txt" 2> "$dir/said.txt"; then
+    timeout 120 "$example" --quit-when-read "$dir/flood.log" > "$dir/measured.txt" 2> "$dir/said.txt"; then
     cat "$dir/said.txt" >&2
-    echo "smoke_test: the example did not run to its end" >&2
+    echo "smoke_test: the example did not read the log and quit" >&2
     exit 1
 fi
 

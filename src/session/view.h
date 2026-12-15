@@ -72,6 +72,12 @@ struct Filter {
     std::vector<std::string> words;
 };
 
+inline bool operator==(const Filter& a, const Filter& b) {
+    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.words == b.words;
+}
+
+inline bool operator!=(const Filter& a, const Filter& b) { return !(a == b); }
+
 class View {
  public:
     // `session` is borrowed and must outlive the view.
@@ -89,6 +95,10 @@ class View {
     void SetFilter(Filter filter);
 
     [[nodiscard]] ViewState State() const;
+
+    // Advancing again now would look at nothing: every row the session has
+    // placed was looked at, bar a last record that waits for more of itself.
+    [[nodiscard]] bool HasLookedAtAll() const;
 
     // As Session::ReadRows, of this view's rows. Row::row is the number in
     // this view.

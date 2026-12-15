@@ -143,6 +143,8 @@ struct Session::Stream {
     // The time of the stream's last record that gave one.
     std::int64_t last_time = kBeforeEverything;
 
+    // It has been looked at, at least once.
+    bool looked_at = false;
     // What the last look found.
     SourceCondition condition = SourceCondition::kAbsent;
     std::string error;
@@ -216,6 +218,13 @@ ViewState Session::State() const {
         // holds the view back, and Poll() places all there is.
         [](const std::unique_ptr<Stream>& stream) { return stream->caught_up; });
     return state;
+}
+
+bool Session::HasNothingToRead() const {
+    // A stream nobody has looked at yet may hold anything.
+    return std::all_of(streams_.begin(), streams_.end(), [](const std::unique_ptr<Stream>& stream) {
+        return stream->looked_at && stream->NothingMoreNow();
+    });
 }
 
 RowsRead Session::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
@@ -336,6 +345,7 @@ Row Session::ReadRow(std::uint64_t row) {
 bool Session::ReadStream(Stream& stream, std::size_t budget_bytes) {
     NewRecords records;
     const index::Advanced advanced = stream.index.Advance(budget_bytes, records);
+    stream.looked_at = true;
     stream.condition = advanced.condition;
     stream.error = advanced.error;
     stream.caught_up = advanced.caught_up;

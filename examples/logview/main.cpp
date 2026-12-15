@@ -3,7 +3,7 @@
 //
 // taildex-example-logview - a log page made with the Qt adapter.
 //
-//   taildex-example-logview [--measure] [--quit-after SECONDS] FILE...
+//   taildex-example-logview [--measure] [--quit-after SECONDS] [--quit-when-read] FILE...
 //
 // Each file is a stream; they are shown in one list in order of time, and
 // followed as they grow. The page is rows that are all one height, a field
@@ -22,8 +22,9 @@
 //                    of rows: it places them wrongly. See row_window_model.h.
 //
 // --measure prints a line of numbers every second: how many rows the view
-// has, how many of them the list has made items for, and what the process
-// holds in memory.
+// has, how many of them the page has made items for, and what the process
+// holds in memory. --quit-when-read prints that line once, when there is
+// nothing left to read, and quits.
 //
 #include <chrono>
 #include <cstdio>
@@ -79,8 +80,11 @@ int main(int argc, char** argv) {
     const QCommandLineOption measure(QStringLiteral("measure"), QStringLiteral("Print rows, items and memory every second."));
     const QCommandLineOption quit_after(
         QStringLiteral("quit-after"), QStringLiteral("Quit after this many seconds."), QStringLiteral("seconds"));
+    const QCommandLineOption quit_when_read(
+        QStringLiteral("quit-when-read"), QStringLiteral("Print the numbers once everything is read, and quit."));
     arguments.addOption(measure);
     arguments.addOption(quit_after);
+    arguments.addOption(quit_when_read);
     arguments.addPositionalArgument(QStringLiteral("files"), QStringLiteral("The log files to show."), QStringLiteral("FILE..."));
     arguments.process(application);
 
@@ -118,6 +122,15 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
         });
         measuring.start(std::chrono::seconds(1));
+    }
+    if (arguments.isSet(quit_when_read)) {
+        QObject::connect(&views, &taildex::qt::LocalViews::ticked, [&views, &page] {
+            if (!views.HasNothingToDo()) return;
+
+            std::printf("%s\n", page.Measured().toUtf8().constData());
+            std::fflush(stdout);
+            QGuiApplication::quit();
+        });
     }
     if (arguments.isSet(quit_after)) {
         QTimer::singleShot(std::chrono::seconds(arguments.value(quit_after).toInt()), &application, &QGuiApplication::quit);

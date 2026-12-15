@@ -307,14 +307,19 @@ down without queueing anything.
 | A question arrives twice | The view is found under the asker's number and its filter is not applied again, so a view that was filling goes on filling. |
 | An older question arrives after a newer one | Its filter is older than the view's and is left alone. |
 | An answer arrives late, twice, or after a newer one | It says which asker, which filter and which generation it is of. Rows of the generation the mirror has are taken, and it may move the end forward. Only the answer to the question on its way can start another generation. |
-| The responder no longer has the view | The next question makes it again, with the filter the question carries. It has another generation, so the mirror starts over by itself. |
+| The responder no longer has the view, or is another responder | The next question makes the view, with the filter the question carries. It is never given the generation the asker says it holds, so the mirror starts over by itself. |
 | An asker goes without a word | Its view stays until whoever made the responder drops it. |
 
 **Who is asking.** An asker names itself with a number of its own choosing,
 and the responder keeps one view under it. A view is made under that number,
-so a question asked twice makes one view. Two askers must not choose the same
-number: a number drawn at random will do. Core has no source of randomness
-and picks none.
+so a question asked twice makes one view. Two askers must not have the same
+number at the same time: a number drawn at random will do. Core has no source
+of randomness and picks none. A number may be used again once its asker is
+gone. The newcomer counts its filters from the start, and the view may have
+been left at a filter with a higher number or with the same number: a
+responder applies a filter that differs from the view's under the same
+number, and a mirror told of a higher number than it ever asked for counts on
+from there. Either way the newcomer's filter is the one applied.
 
 **Views nobody looks at.** An asker can vanish without a word, and core reads
 no clock, so a responder cannot tell a vanished asker from a quiet one. It
@@ -368,13 +373,20 @@ destroyed has its view dropped. While nobody is looking the tick can be
 paused; nothing is read meanwhile, and the first tick afterwards is one
 insertion however many rows there are by then.
 
-**A tick works for a while when something is behind.** A log that is opened
-has to be read, and a tick that read one budget's worth and then waited a
-tenth of a second for the next took a minute and a half over a day of the
-flood. So while the session or a view is behind, a tick goes on driving for
-eight milliseconds and the next follows at once, with the thread's other
-events in between; the same day is then in the list in under two seconds.
-Once everything has caught up the ticks are a tenth of a second apart again.
+**A tick works for a while when there is something to do.** A log that is
+opened has to be read, and a tick that read one budget's worth and then
+waited a tenth of a second for the next took a minute and a half over a day
+of the flood. So while driving again would still read or look at something,
+a tick goes on driving for eight milliseconds and the next follows at once,
+with the thread's other events in between; the same day is then in the list
+in under two seconds. Once there is nothing to do the ticks are a tenth of a
+second apart again. However many drives a tick makes, each model is told
+once, at its end.
+
+"Something to do" is asked of the responder, and is not the same as "not
+caught up". A view whose stream cannot be read has not caught up and never
+will, and a model whose filter was refused has no view at all; neither leaves
+anything to do, and a tick that kept working for them would work for ever.
 
 **A list is told three things and no others:** rows inserted at the end, rows
 removed at the start, and a reset when the view starts another generation.
@@ -571,7 +583,7 @@ cut falls inside is not put back together.
 | 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
 | 3 (done) | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 (done) | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
-| 5 (done) | The exchange, the Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
+| 5 (done) | The exchange, the Qt adapter and an example program | The models pass Qt's model tester; under the flood the example makes items for a screenful and its memory grows with the index and nothing else |
 | 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |
 
 ## Not planned for the first release
@@ -731,6 +743,17 @@ every step it must be the rows of its source from its first row on. Of
 thirty-three bugs planted in it and in the tick's working time, twenty-five
 were caught as the tests stood, seven showed gaps now tested, and one was in
 code that changed nothing.
+
+Every script above has one mirror, one responder and one session, and so
+none could see what happens when either end is replaced. A review did: a
+mirror that met another responder, on a session that gave out the same
+generations, kept the rows of the first; and a mirror that took a name
+another had used never had its own filter applied, or was shown the other's
+rows under its own. Each has a test that failed first, and the script now
+replaces the mirror by a new one of the same name as one of the things that
+happen. The same review found a tick that never rested while a model could
+not catch up. Twenty-two bugs planted in what mended these: nineteen caught
+as the tests stood, three gaps now tested.
 
 No test of a model can see rows drawn in the wrong place. That was found by
 running the example on a virtual screen and looking at it, which is now a

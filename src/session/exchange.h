@@ -30,9 +30,19 @@
 //
 // WHO IS ASKING. An asker names itself with a number of its own choosing,
 // AskerId, and the responder keeps one view under that number. Two askers
-// must not choose the same number: they would share a view and each would
-// undo the other's filter. A number drawn at random when the asker is made
-// will do; taildex has no source of randomness and does not pick one.
+// must not have the same number at the same time: they would share a view
+// and each would undo the other's filter. A number drawn at random when the
+// asker is made will do; taildex has no source of randomness and does not
+// pick one.
+//
+// A number may be used again by a later asker, once the earlier one is gone.
+// The later one counts its filters from the start, and the view may have
+// been left at a filter with a higher number, or with the same number and
+// another filter. Both are told apart: a responder applies a filter that
+// differs from the view's under the same number, and a mirror told of a
+// higher number than it ever asked for counts on from there. What cannot be
+// told apart is an answer still on its way to the earlier asker, which the
+// later one may take for its own until its next answer comes.
 //
 // WHICH FILTER. The asker counts its filters: filter_serial goes up by one
 // each time it wants another. The responder applies a filter when its serial
@@ -58,8 +68,10 @@
 //       has; see mirror.h.
 //   The responder no longer has the asker's view: it was dropped because the
 //   asker had been quiet, or the responder is a new one.
-//       The next Look makes it again with the filter the Look carries. It has
-//       another generation, so the mirror starts over by itself.
+//       The next Look makes it again with the filter the Look carries. It is
+//       never given the generation the Look says the asker holds, whatever
+//       numbers the responder's session gives out, so the mirror starts over
+//       by itself.
 //   A Leave is lost.
 //       The view stays until the responder's maker drops it for being quiet.
 //   A Look arrives after the asker's Leave.
