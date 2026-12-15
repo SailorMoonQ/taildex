@@ -58,8 +58,9 @@ which account or organization it lives under. Do none of these unasked.
   `-DTAILDEX_BUILD_QT_TESTS=ON`, and run the model under Qt's own checker of
   item models. Nothing outside `qt/`, `tests/qt/` and `examples/` may use Qt.
 - **`examples/`**: programs to read and copy from, written as an outsider
-  writes them: their own namespace, `taildex::` spelt out. `examples/core`
-  and `examples/page` are projects of their own, built against an installed
+  writes them: their own namespace, `taildex::` spelt out. `examples/core`,
+  `examples/matcher` (which needs RE2) and `examples/page` are projects of
+  their own, built against an installed
   taildex by `scripts/check-consumer.sh`, and the README shows their code;
   `examples/logview` (`-DTAILDEX_BUILD_EXAMPLES=ON`) is a fuller page built
   in the tree. Qt Quick is used here and nowhere else. An example is not a

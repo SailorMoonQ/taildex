@@ -33,6 +33,7 @@ add_executable(taildex_tests
     clean_test.cpp
     exchange_property_test.cpp
     file_source_test.cpp
+    find_test.cpp
     format_test.cpp
     line_index_property_test.cpp
     line_index_test.cpp

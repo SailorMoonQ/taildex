@@ -180,6 +180,9 @@ std::string RandomLeveledText(std::mt19937_64& random, std::size_t lines) {
     constexpr std::string_view kLines[] = {
         "t0 I alpha\n", "t1 E beta gamma\n", "t1 W alpha beta\n", "t2 D delta\n", "t3 E ALPHA\n",
         "  under alpha\n", "  under gamma\n", "plain\n", "\n",
+        // A word with an escape sequence in the middle of it, bytes that are
+        // not UTF-8, and a letter that is not ASCII.
+        "t2 I al\x1b[1mpha\n", "t2 W be\xffta\n", "t3 I caf\xC3\xA9 gamma\n",
     };
 
     std::string text;
@@ -189,7 +192,7 @@ std::string RandomLeveledText(std::mt19937_64& random, std::size_t lines) {
 }
 
 Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
-    constexpr std::string_view kWords[] = {"alpha", "beta", "GAMMA", "under", "t1", "zzz", ""};
+    constexpr std::string_view kWords[] = {"alpha", "beta", "GAMMA", "under", "t1", "zzz", "", "\xEF\xBF\xBD", "caf\xC3\xA9", "e\xEF\xBF\xBDt"};
 
     Filter filter;
     for (bool& level : filter.levels) level = random() % 4 != 0;
@@ -707,6 +710,145 @@ TEST_CASE("a matcher given again under a name is the one views made afterwards u
     CHECK(RowsOf(after) == Rows{"0:t2 I beta"});
 }
 
+TEST_CASE("records that lack a word are left out a stretch at a time, and the ones between that hold it are not") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 3'000; ++record) {
+        text += record % 700 == 5 ? "t1 I the WANTED one\n  under it\n" : "t1 I nothing here\n  and nothing under it\n";
+    }
+    streams.Add(text + "t2 I the last, which may grow\n");
+    View view(streams.session, WithWords({"wanted"}));
+
+    FillUp(streams.session, view);
+
+    Rows expected;
+    for (int found = 0; found < 5; ++found) {
+        expected.emplace_back("0:t1 I the WANTED one");
+        expected.emplace_back("0:  under it");
+    }
+    CHECK(RowsOf(view) == expected);
+}
+
+TEST_CASE("a word that an escape sequence stands in the middle of is still found among records that lack it") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 200; ++record) text += record == 150 ? "t1 I wan\x1b[31mted\x1b[0m\n" : "t1 I nothing here\n";
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, WithWords({"wanted"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I wanted"});
+}
+
+TEST_CASE("a word that holds the character put where bytes were not text is found where that character is shown") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 200; ++record) text += record == 150 ? "t1 I bro\xffken\n" : "t1 I nothing here\n";
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, WithWords({"bro\xEF\xBF\xBDken"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I bro\xEF\xBF\xBDken"});
+}
+
+TEST_CASE("of several words, records are left out up to where the rarest is, and all must still be in one record") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 600; ++record) {
+        if (record == 100) text += "t1 I rare alone\n";
+        if (record == 300) text += "t1 I common and rare\n  together\n";
+        if (record == 500) text += "t1 I rare here\n";
+        if (record == 501) text += "t1 I common there\n";
+        text += "t1 I common filler\n";
+    }
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, WithWords({"common", "rare"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I common and rare", "0:  together"});
+}
+
+TEST_CASE("lines that come later to a record that passed go with it, though they and what follows lack the word") {
+    Streams streams;
+    const StreamId stream = streams.Add("t1 I filler\nt1 I the wanted one\n");
+    View view(streams.session, WithWords({"wanted"}));
+    FillUp(streams.session, view);
+
+    std::string more = "  under it\n  and more under it\n";
+    for (int record = 0; record < 50; ++record) more += "t1 I nothing here\n";
+    streams.sources[stream]->Append(more);
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I the wanted one", "0:  under it", "0:  and more under it"});
+}
+
+TEST_CASE("a record that waited for a word is left out with the ones after it once it has ended without it") {
+    Streams streams;
+    const StreamId stream = streams.Add("t1 I filler\nt1 I waits for the word\n");
+    View view(streams.session, WithWords({"wanted"}));
+    FillUp(streams.session, view);
+
+    std::string more = "  still not here\n";
+    for (int record = 0; record < 50; ++record) more += "t1 I nothing here\n";
+    streams.sources[stream]->Append(more + "t1 I wanted at last\nt2 I end\n");
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I wanted at last"});
+}
+
+TEST_CASE("a view whose last stretch ended on a record that holds the word does not keep its bytes") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 6'000; ++record) text += "t1 I nothing here, in a line long enough to add up\n";
+    streams.Add(text + "t1 I the wanted one\nt2 I the last, which may grow\n");
+    View view(streams.session, WithWords({"wanted"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I the wanted one"});
+    CHECK(view.MemoryBytes() < 64 * 1024);
+}
+
+TEST_CASE("bytes looked through for a word are paid for, so a budget is not a whole log") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 8'000; ++record) text += "t1 I nothing here, in a line long enough to add up\n";
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, WithWords({"wanted"}));
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+
+    // Four hundred thousand bytes, a hundred thousand at a time.
+    int calls = 0;
+    while (!view.HasLookedAtAll() && calls < 100) {
+        view.Advance(100'000);
+        ++calls;
+    }
+
+    CHECK(calls >= 4);
+    CHECK(calls <= 6);
+}
+
+TEST_CASE("a view that has looked at everything does not keep the bytes it looked through") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 20'000; ++record) text += "t1 I nothing here, in a line long enough to add up\n";
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, WithWords({"wanted"}));
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+
+    view.Advance(200'000);
+    const std::size_t held_between_calls = view.MemoryBytes();
+    FillUp(streams.session, view);
+
+    CHECK(held_between_calls < 64 * 1024);
+    CHECK(view.MemoryBytes() < 64 * 1024);
+}
+
 TEST_CASE("a view is what its filter lets through of the session, however both are driven") {
     std::mt19937_64 random(91);
 
@@ -733,7 +875,9 @@ TEST_CASE("a view is what its filter lets through of the session, however both a
                 streams.sources[random() % stream_count]->Replace(RandomLeveledText(random, random() % 6));
                 streams.session.Poll(random() % 80);
             } else {
-                view.Advance(random() % 60);
+                // Mostly a little at a time, and now and then enough to take
+                // records together.
+                view.Advance(random() % 6 == 0 ? random() % 4000 : random() % 60);
 
                 // While it fills, a view is the beginning of what it will be.
                 const Rows in_view = RowsOf(view);

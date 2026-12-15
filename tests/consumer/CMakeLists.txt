@@ -77,8 +77,13 @@ target_link_libraries(two_ends PRIVATE taildex::taildex)
 add_executable(own_format ${TAILDEX_EXAMPLES_DIR}/core/own_format.cpp)
 target_link_libraries(own_format PRIVATE taildex::taildex)
 
-add_executable(own_matcher ${TAILDEX_EXAMPLES_DIR}/core/own_matcher.cpp)
-target_link_libraries(own_matcher PRIVATE taildex::taildex)
+# The matcher made of RE2, found as its own project finds it.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(RE2 REQUIRED IMPORTED_TARGET re2)
+add_executable(regex_filter ${TAILDEX_EXAMPLES_DIR}/matcher/main.cpp)
+target_link_libraries(regex_filter PRIVATE
+    taildex::taildex
+    PkgConfig::RE2)
 
 if(CONSUMER_QT)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Quick)

@@ -44,6 +44,7 @@ add_library(taildex STATIC
     src/session/timeline.cpp
     src/session/view.cpp
     src/text/clean.cpp
+    src/text/find.cpp
     src/text/line_text.cpp
     src/version.cpp)
 add_library(taildex::taildex ALIAS taildex)

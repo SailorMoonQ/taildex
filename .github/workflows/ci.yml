@@ -60,6 +60,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake
           /usr/bin/cmake --version
 
+      # Not for taildex, which needs nothing: for the example matcher, which
+      # the consumer check builds.
+      - name: Install RE2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libre2-dev pkg-config
+
       - name: Configure
         run: >
           "$CMAKE" -S . -B build
@@ -97,7 +104,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             qt6-base-dev qt6-declarative-dev libqt6opengl6-dev libgl1-mesa-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript \
+            libre2-dev pkg-config
 
       - name: Configure
         run: >

@@ -11,7 +11,8 @@
 # static library needs a sanitized consumer). With `qt` it is one built with
 # -DTAILDEX_BUILD_QT=ON, and the Qt adapter and the example page are checked
 # as well; that needs Qt Quick. CMAKE names the cmake to use, when it is not
-# the one on PATH.
+# the one on PATH. The example matcher is made of RE2, so RE2 has to be
+# there for pkg-config to find (Debian and Ubuntu: libre2-dev).
 #
 # What is checked:
 #
@@ -96,27 +97,32 @@ check_programs() {
         exit 1
     fi
 
-    said=$("$programs/own_matcher" "$scratch/a.log" 'timed out|frame$')
+    said=$("$programs/regex_filter" "$scratch/a.log" 'timed out|frame$')
     wanted="[ERROR] [1700000004.000000000] [planner]: the camera timed out
   while waiting for a frame"
     if [ "$said" != "$wanted" ]; then
-        printf 'FAIL: own_matcher said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        printf 'FAIL: regex_filter said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
         exit 1
     fi
 
-    # A line as long as a line may be, and a pattern that takes all of it:
-    # the standard library's regular expressions run out of stack on that,
-    # which is why the example looks at the beginning of a line only.
-    said=$("$programs/own_matcher" "$scratch/long.log" '.*no such thing')
-    if [ -n "$said" ]; then
-        echo "FAIL: own_matcher found in a long line what is not there" >&2
-        exit 1
-    fi
+    # A line as long as a line may be with a pattern that takes all of it, and
+    # a pattern that keeps an engine that tries every way busy without end:
+    # what the standard library's regular expressions fall over on.
+    for pattern in '.*no such thing' '(a*)*b$'; do
+        said=$(timeout 20 "$programs/regex_filter" "$scratch/long.log" "$pattern") || {
+            echo "FAIL: regex_filter did not come back from '$pattern' on a long line" >&2
+            exit 1
+        }
+        if [ -n "$said" ]; then
+            echo "FAIL: regex_filter found '$pattern' in a long line that does not hold it" >&2
+            exit 1
+        fi
+    done
 
     status=0
-    "$programs/own_matcher" "$scratch/a.log" 'an (unclosed group' > /dev/null 2> "$scratch/said.txt" || status=$?
+    "$programs/regex_filter" "$scratch/a.log" 'an (unclosed group' > /dev/null 2> "$scratch/said.txt" || status=$?
     if [ "$status" -ne 1 ] || ! grep -q '^not a pattern: ' "$scratch/said.txt"; then
-        echo "FAIL: own_matcher did not say that a pattern is none (status $status)" >&2
+        echo "FAIL: regex_filter did not say that a pattern is none (status $status)" >&2
         exit 1
     fi
 
@@ -152,6 +158,9 @@ quietly "$cmake" --install "$build" --prefix "$scratch/prefix"
 
 quietly "$cmake" -S "$source_dir/examples/core" -B "$scratch/core" -DCMAKE_PREFIX_PATH="$scratch/prefix"
 quietly "$cmake" --build "$scratch/core"
+quietly "$cmake" -S "$source_dir/examples/matcher" -B "$scratch/matcher" -DCMAKE_PREFIX_PATH="$scratch/prefix"
+quietly "$cmake" --build "$scratch/matcher"
+cp "$scratch/matcher/regex_filter" "$scratch/core/"
 check_programs "$scratch/core"
 
 quietly "$cmake" -S "$source_dir/tests/consumer" -B "$scratch/found" \

@@ -31,7 +31,7 @@ lines, 924 MiB):
 | Memory for the index | 2.2 bytes a line, 90 MiB |
 | From opening the file to the last row on the screen | under 2 s |
 | A filter by level, over the whole day | 0.4 s |
-| A filter by a word, over the whole day | 3.7 s |
+| A filter by a word, over the whole day | 0.7 to 1.1 s |
 | A screen of rows after a jump to anywhere | 62 microseconds |
 | Items a Qt Quick page makes | the rows that fit the window, 35 |
 
@@ -507,8 +507,9 @@ What to know when you make it yours:
   first tick after `kRunning` brings the page up to date in one step.
 
 [examples/logview](examples/logview) is a fuller page, with a field for
-words, a choice of lowest level and keys to move by; it is built in the
-source tree:
+words, one for a regular expression, a choice of lowest level and keys to
+move by. It is built in the source tree and needs RE2 as well
+(`libre2-dev`), for the matcher of [examples/matcher](examples/matcher):
 
 ```sh
 cmake -S . -B build/example -DCMAKE_BUILD_TYPE=Release -DTAILDEX_BUILD_EXAMPLES=ON
@@ -856,39 +857,38 @@ Levels, streams and words are what taildex decides by itself. Anything else
 that can be said of a record's text is a **matcher**, a class of yours
 ([taildex/matcher.h](include/taildex/matcher.h)): a regular expression, a
 field of a structured line, a rule about how many lines a record has. This
-one is a regular expression from the standard library, from
-[examples/core/own_matcher.cpp](examples/core/own_matcher.cpp):
+one is a regular expression, with [RE2](https://github.com/google/re2), from
+[examples/matcher](examples/matcher):
 
-<!-- from examples/core/own_matcher.cpp -->
+<!-- from examples/matcher/regex_matcher.h -->
 ```cpp
-// How much of a line the pattern is looked for in. std::regex goes one call
-// deeper for every character a ".*" takes, and on a line of tens of
-// thousands of characters that is more than a stack holds.
-constexpr std::size_t kBytesLookedAt = 2048;
-
 // Passes a record at the first of its lines the pattern is found in.
 class RegexMatcher final : public taildex::Matcher {
  public:
-    explicit RegexMatcher(std::regex pattern) : pattern_(std::move(pattern)) {}
+    explicit RegexMatcher(std::unique_ptr<re2::RE2> pattern) : pattern_(std::move(pattern)) {}
 
     void Begin() override {}
 
     bool Take(std::string_view line) override {
-        const std::string_view looked_at = line.substr(0, kBytesLookedAt);
-        return std::regex_search(looked_at.begin(), looked_at.end(), pattern_);
+        return re2::RE2::PartialMatch(re2::StringPiece(line.data(), line.size()), *pattern_);
     }
 
  private:
-    std::regex pattern_;
+    std::unique_ptr<re2::RE2> pattern_;
 };
 
 // Makes one from a filter's argument, or says why the argument is no pattern.
-taildex::MatcherMade MakeRegexMatcher(std::string_view argument) {
+inline taildex::MatcherMade MakeRegexMatcher(std::string_view argument) {
+    // A pattern that does not compile is said to whoever asked, not printed.
+    re2::RE2::Options options;
+    options.set_log_errors(false);
+    auto pattern = std::make_unique<re2::RE2>(re2::StringPiece(argument.data(), argument.size()), options);
+
     taildex::MatcherMade made;
-    try {
-        made.matcher = std::make_unique<RegexMatcher>(std::regex(argument.begin(), argument.end()));
-    } catch (const std::regex_error& error) {
-        made.error = error.what();
+    if (pattern->ok()) {
+        made.matcher = std::make_unique<RegexMatcher>(std::move(pattern));
+    } else {
+        made.error = pattern->error();
     }
 
     return made;
@@ -897,7 +897,7 @@ taildex::MatcherMade MakeRegexMatcher(std::string_view argument) {
 
 The session is given it under a name, and a filter asks for it by that name:
 
-<!-- from examples/core/own_matcher.cpp -->
+<!-- from examples/matcher/main.cpp -->
 ```cpp
     session.AddMatcher("regex", MakeRegexMatcher);
     taildex::Filter filter;
@@ -914,14 +914,31 @@ The session is given it under a name, and a filter asks for it by that name:
     taildex::View view(session, filter);
 ```
 
+RE2 is the example's, not taildex's, and is found with pkg-config (Debian
+and Ubuntu: `libre2-dev`):
+
+<!-- from examples/matcher/CMakeLists.txt -->
+```cmake
+find_package(taildex REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(RE2 REQUIRED IMPORTED_TARGET re2)
+
+add_executable(regex_filter
+    main.cpp
+    regex_matcher.h)
+target_link_libraries(regex_filter PRIVATE
+    taildex::taildex
+    PkgConfig::RE2)
+```
+
 What to know:
 
 - **A filter stays plain data**, a name and a string, so it crosses a wire
   like the rest of it. The matcher runs beside the session, where the text
   is, whichever machine the filter came from.
 - **A matcher is one more condition.** A record is shown when its level, its
-  stream, the words and the matcher all let it through. It is asked only
-  about records the first two let through.
+  stream, the words and the matcher all let it through. It is not asked
+  about a record the others already leave out.
 - **It is shown a record a line at a time**, as a row shows the line, and a
   pass is for good: once `Take()` says true the record is in the view and
   the matcher sees no more of it. A rule about the whole record ("no line
@@ -936,24 +953,20 @@ What to know:
   name is not known or that it does not take the argument, with what its
   maker said; such a view shows nothing. Across a wire the question is
   refused with the same reason, and the Qt model's `WhyRefused()` has it.
-- **What a matcher costs is yours.** It is run on every record the level and
-  the stream let through, over the whole log, each time the filter changes.
-  Measured over a day of the flood: 3.2 s for a matcher that looks for a run
-  of characters, 3.7 for the built-in words, and about 11 for the
-  `std::regex` above with a plain pattern, which is 12 ms for each megabyte
-  a view looks at. With `LocalViews` a slow matcher makes a filter slow to
-  finish, not the page slow to answer: a drive is given less to do while
-  drives take long.
-- **A matcher that does not return stops everything.** taildex has no
-  thread and no clock, so it cannot cut a matcher short. `std::regex` tries
-  every way a pattern might match, and a pattern such as `(a*)*b` keeps it
-  busy for longer than anybody will wait; it also runs out of stack on a
-  long line, which is why the example looks at the start of a line only.
-  That is fine for a pattern typed by whoever sits at the program. **When
-  filters come over a wire, the argument is whatever the other end sent**:
-  a responder bounds its length and nothing else, so use an engine that
-  promises time in proportion to the text, or give the far side no matcher
-  that takes a pattern.
+- **Why RE2 and not `std::regex`.** A matcher is run on every line, with a
+  pattern somebody typed or, across a wire, somebody sent, and taildex has
+  no thread and no clock to cut one short with. `std::regex` tries every way
+  a pattern might match: `(a*)*b` keeps it busy without end on a line of 256
+  characters, and `.*x` runs it out of stack on a line of 32,000. RE2 takes
+  time in proportion to the text whatever the pattern. Measured over 200 MiB
+  of the flood, a line at a time: 470 to 650 MiB a second for RE2, 4 to 110
+  for `std::regex`. A responder bounds the length of a matcher's argument
+  and nothing else; what the argument may make a matcher do is the
+  matcher's to bound.
+- **What a matcher costs is yours.** It is run on every record the other
+  conditions let through, over the whole log, each time the filter changes.
+  With `LocalViews` a slow matcher makes a filter slow to finish, not the
+  page slow to answer: a drive is given less to do while drives take long.
 - **It should not throw.** What a matcher throws is caught: the view
   empties, in another generation, and `Problem()` says the matcher failed
   with what it threw. Setting the filter again fills the view again.

@@ -748,22 +748,31 @@ view 1.6 seconds after the session is made.
 Filling a filtered view over a log that is already in a session, a megabyte
 of budget a call:
 
-| A day of | By level | By a word |
-| --- | --- | --- |
-| the flood, 43.6 million rows, 924 MiB | 0.4 s | 3.7 s, 250 MiB of text a second |
-| the steady log, 5.2 million rows, 332 MiB | 0.1 s | 2.0 s, 170 MiB of text a second |
-
-A matcher is asked about every record the level and the stream let through,
-as a word is looked for in each. One that only looks for a run of characters
-in a line took 3.2 s over the flood, where the word filter took 3.7: asking a
-matcher costs nothing to speak of beside reading the text, and what one
-costs is what it does with a line.
+| A day of | By level | By a word no record has | By a word some records have |
+| --- | --- | --- | --- |
+| the flood, 43.6 million rows, 924 MiB | 0.4 s | 0.7 s | 1.1 s |
+| the steady log, 5.2 million rows, 332 MiB | 0.1 s | 0.2 s | 0.3 s |
 
 A level filter reads no text, only what the index says of each line. A word
-filter reads every record's text until its words are found, and reads it all
-again each time the filter is changed, for each view. That is bound by the
-searching and not by the disk here: with the file dropped from the page cache
-first, the flood took 3.9 s instead of 3.7 (NVMe; a slower disk will show). What a filtered
+filter reads the log again each time the filter is changed, for each view,
+but most records lack the word and are never made into lines: the bytes of
+whole records, a megabyte at a time, are looked through for each word, and
+every record that ends before the place where the last of the words is
+first found is left out together. Only the record at that place is gone
+through a line at a time. Bytes are not text, and the two differ about a
+word in two cases: an escape sequence in the middle of it, which text has
+lost, and a word that holds the character text has where bytes were not
+UTF-8. A stretch with an escape in it, and a filter with such a word, are
+gone through a record at a time as before, at 250 MiB a second; before this
+every filter by a word was, and the flood took 3.7 s. With the file dropped
+from the page cache first the flood took 1.0 s instead of 0.7 (NVMe; a
+slower disk will show).
+
+A matcher is asked about every record the other conditions let through, a
+line at a time, so a filter with a matcher and no word is not helped by any
+of that. One that only looks for a run of characters in a line took 3.2 s
+over the flood: asking a matcher costs little beside making lines into
+text, and what one costs is what it does with a line. What a filtered
 view holds is small beside the indexes: under a megabyte in every case above,
 and nothing to speak of when it lets everything through or nothing.
 
@@ -961,12 +970,23 @@ name. Until refusals of a filter existed, the next answer always put that
 right. A mirror that is refused now empties. Six million scripts held
 afterwards.
 
-The example matcher was run against what a stranger might send. A pattern
-such as `(a*)*b` keeps the standard library's regular expressions busy
-without end on a line of 256 characters, and `.*x` runs them out of stack on
-a line of 32,000, which is what a line may be. The second is why the example
-looks at the start of a line only, and a check holds it to that; the first
-cannot be mended from outside, and the README says what follows from it.
+The example matcher was run against what a stranger might send. It was
+first made of the standard library's regular expressions: a pattern such as
+`(a*)*b` kept them busy without end on a line of 256 characters, and `.*x`
+ran them out of stack on a line of 32,000, which is what a line may be. It
+is made of RE2 now, which takes time in proportion to the text, and the
+consumer check runs both of those against it.
+
+Leaving records out a stretch at a time is held by the view's property
+test, whose lines now have escape sequences in the middle of words, bytes
+that are not UTF-8 and letters that are not ASCII, and whose budgets are
+now and then large enough to take records together. Sixteen bugs planted in
+it and in the search under it: eleven caught as the tests stood, two gaps
+now tested (bytes looked through and not paid for; the later lines of a
+record that passed left out with what follows), two in code that changed
+nothing, which was removed, and one that only made it slower. A test also
+found that the megabyte looked through was kept by a view that had done
+with it: a string assigned an empty one keeps its room.
 
 The README tells a page how to know that everything has been read: a tick
 that leaves nothing to do. What it promises of that moment is a test: with a
