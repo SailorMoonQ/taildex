@@ -7,6 +7,8 @@
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Test)
 
 add_executable(taildex_qt_tests
+    rigs.h
+    row_window_model_test.cpp
     view_list_model_test.cpp)
 
 target_link_libraries(taildex_qt_tests PRIVATE

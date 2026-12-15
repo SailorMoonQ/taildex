@@ -8,8 +8,10 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
 # The headers are listed so that moc sees the classes declared in them.
 add_library(taildex_qt STATIC
     include/taildex/qt/local_views.h
+    include/taildex/qt/row_window_model.h
     include/taildex/qt/view_list_model.h
     src/local_views.cpp
+    src/row_window_model.cpp
     src/view_list_model.cpp)
 add_library(taildex::qt ALIAS taildex_qt)
 

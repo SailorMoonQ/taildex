@@ -11,6 +11,7 @@
 // of support/letter_levels.h.
 //
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -43,6 +44,8 @@
 #include "taildex/qt/local_views.h"
 #include "taildex/qt/view_list_model.h"
 
+#include "rigs.h"
+
 namespace {
 
 using taildex::MemorySource;
@@ -65,203 +68,22 @@ using taildex::session::View;
 using taildex::testing::Again;
 using taildex::testing::BadWire;
 
-constexpr std::size_t kNoBudget = std::numeric_limits<std::size_t>::max();
-constexpr AskerId kAsker = 7;
 
-Filter OnlyErrors() {
-    Filter filter;
-    filter.levels.fill(false);
-    filter.levels[static_cast<std::size_t>(Level::kError)] = true;
-    return filter;
-}
-
-MirrorOptions SmallMirror() {
-    MirrorOptions options;
-    options.rows_kept = 256;
-    options.rows_asked_at_once = 64;
-    options.rows_at_end = 8;
-    options.rounds_before_asking_again = 3;
-    return options;
-}
-
-// A session over two streams the test goes on writing to, and a responder
-// on it.
-struct Far {
-    Far() : responder(session) {
-        for (MemorySource*& source : sources) {
-            StreamOptions options;
-            options.format = std::make_shared<taildex::testing::LetterLevels>();
-            auto owned = std::make_unique<MemorySource>("");
-            source = owned.get();
-            session.AddStream("stream", std::move(owned), std::move(options));
-        }
-    }
-
-    void DriveToTheEnd() {
-        responder.Drive(DriveBudget{kNoBudget, kNoBudget});
-        responder.Drive(DriveBudget{kNoBudget, kNoBudget});
-    }
-
-    // What a view with `filter` shows, as the texts of its rows.
-    std::vector<std::string> Texts(const Filter& filter) {
-        View view(session, filter);
-        view.Advance(kNoBudget);
-
-        std::vector<std::string> texts;
-        for (const Row& row : view.ReadRows(view.State().generation, 0, kNoBudget).rows) texts.push_back(row.text);
-
-        return texts;
-    }
-
-    std::array<MemorySource*, 2> sources = {nullptr, nullptr};
-    Session session;
-    Responder responder;
-};
-
-std::string TextAt(const ViewListModel& model, int row) {
-    return model.data(model.index(row, 0), ViewListModel::TextRole).toString().toStdString();
-}
-
-bool IsHere(const ViewListModel& model, int row) {
-    return model.data(model.index(row, 0), ViewListModel::HereRole).toBool();
-}
-
-// A model of a view in this process, fed by LocalViews, under Qt's checker.
-struct Local {
-    Local() : views(far.responder, Options()), model(views.NewModel(nullptr)), tester(model.get(), QAbstractItemModelTester::FailureReportingMode::Fatal) {}
-
-    static LocalViewsOptions Options() {
-        LocalViewsOptions options;
-        options.budget = DriveBudget{kNoBudget, kNoBudget};
-        options.mirror = SmallMirror();
-        return options;
-    }
-
-    // Enough ticks for everything written to be in the model.
-    void TickToTheEnd() {
-        views.SetBudget(DriveBudget{kNoBudget, kNoBudget});
-        for (int tick = 0; tick < 4; ++tick) views.Tick();
-    }
-
-    std::vector<std::string> Texts() const {
-        std::vector<std::string> texts;
-        for (int row = 0; row < model->rowCount(); ++row) texts.push_back(TextAt(*model, row));
-
-        return texts;
-    }
-
-    Far far;
-    LocalViews views;
-    std::unique_ptr<ViewListModel> model;
-    QAbstractItemModelTester tester;
-};
-
-// A model of a view that is somewhere else: the test carries its questions
-// and answers over a bad wire. Under Qt's checker.
-struct Remote {
-    Remote() : wire(far.responder), model(kAsker, SmallMirror()), tester(&model, QAbstractItemModelTester::FailureReportingMode::Fatal) {}
-
-    void Ask() {
-        if (std::optional<Question> question = model.TakeQuestion()) wire.Send(std::move(*question));
-    }
-
-    // One round on a wire that behaves.
-    void GoodRound() {
-        far.DriveToTheEnd();
-        for (const Answer& answer : wire.DeliverEverything()) model.Accept(answer);
-        Ask();
-    }
-
-    void Settle() {
-        for (int round = 0; round < 12; ++round) GoodRound();
-    }
-
-    // The text of a row, read until it has arrived.
-    std::string TextOnceHere(int row) {
-        for (int round = 0; round < 12 && !IsHere(model, row); ++round) GoodRound();
-        REQUIRE(IsHere(model, row));
-
-        return TextAt(model, row);
-    }
-
-    Far far;
-    BadWire wire;
-    ViewListModel model;
-    QAbstractItemModelTester tester;
-};
-
-// Counts every signal a list would act on.
-struct Signals {
-    explicit Signals(const QAbstractItemModel& model) {
-        QObject::connect(&model, &QAbstractItemModel::rowsInserted, [this](const QModelIndex&, int first, int last) {
-            ++insertions;
-            inserted_first = first;
-            inserted_last = last;
-        });
-        QObject::connect(&model, &QAbstractItemModel::rowsRemoved, [this](const QModelIndex&, int first, int last) {
-            ++removals;
-            removed_first = first;
-            removed_last = last;
-        });
-        QObject::connect(&model, &QAbstractItemModel::modelReset, [this] { ++resets; });
-        QObject::connect(&model, &QAbstractItemModel::dataChanged, [this](const QModelIndex& first, const QModelIndex& last) {
-            ++changes;
-            changed_first = first.row();
-            changed_last = last.row();
-        });
-    }
-
-    [[nodiscard]] int All() const { return insertions + removals + resets + changes; }
-
-    int insertions = 0;
-    int inserted_first = -1;
-    int inserted_last = -1;
-    int removals = 0;
-    int removed_first = -1;
-    int removed_last = -1;
-    int resets = 0;
-    int changes = 0;
-    int changed_first = -1;
-    int changed_last = -1;
-};
-
-using Lines = std::vector<std::string>;
-
-std::uint64_t NextRandom(std::uint64_t& state) {
-    state ^= state << 13;
-    state ^= state >> 7;
-    state ^= state << 17;
-    return state;
-}
-
-// An answer a test made up, about the model's view.
-Answer AnswerOf(std::uint64_t id, std::uint64_t generation, std::uint64_t first_row, std::uint64_t end_row, std::vector<Row> rows) {
-    Seen seen;
-    seen.asker = kAsker;
-    seen.filter_serial = 1;
-    seen.state.generation = generation;
-    seen.state.first_row = first_row;
-    seen.state.end_row = end_row;
-    seen.rows = std::move(rows);
-
-    Answer answer;
-    answer.id = id;
-    answer.what = std::move(seen);
-    return answer;
-}
-
-Row RowOf(std::uint64_t row, std::string text) {
-    Row made;
-    made.row = row;
-    made.text = std::move(text);
-    return made;
-}
-
-std::uint64_t AskedId(ViewListModel& model) {
-    const std::optional<Question> question = model.TakeQuestion();
-    REQUIRE(question.has_value());
-    return question->id;
-}
+using taildex::qt_testing::AnswerOf;
+using taildex::qt_testing::AskedId;
+using taildex::qt_testing::Far;
+using taildex::qt_testing::IsHere;
+using taildex::qt_testing::kAsker;
+using taildex::qt_testing::kNoBudget;
+using taildex::qt_testing::Lines;
+using taildex::qt_testing::Local;
+using taildex::qt_testing::NextRandom;
+using taildex::qt_testing::OnlyErrors;
+using taildex::qt_testing::Remote;
+using taildex::qt_testing::RowOf;
+using taildex::qt_testing::Signals;
+using taildex::qt_testing::SmallMirror;
+using taildex::qt_testing::TextAt;
 
 }  // namespace
 
@@ -444,6 +266,113 @@ TEST_CASE("a model that is destroyed has its view dropped") {
     CHECK(views_with_both == 2);
     REQUIRE(far.responder.Views().size() == 1);
     CHECK(far.responder.Views().front().asker == second->Asker());
+}
+
+TEST_CASE("while something is behind, ticks follow one another and a log is read without waiting for the next") {
+    int argc = 1;
+    char name[] = "taildex_qt_tests";
+    char* argv[] = {name, nullptr};
+    QCoreApplication application(argc, argv);
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 20'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    // A tick an hour apart, a drive that reads little, and a tick that works
+    // for a millisecond: only ticks that follow at once get through this.
+    LocalViewsOptions options;
+    options.tick = std::chrono::hours(1);
+    options.work_for = std::chrono::milliseconds(1);
+    options.budget = DriveBudget{4'096, 4'096};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    int ticks = 0;
+    QObject::connect(&views, &LocalViews::ticked, [&ticks] { ++ticks; });
+
+    views.Tick();
+    const bool caught_up_after_one = views.IsCaughtUp();
+    views.Start();
+    for (int turn = 0; turn < 2'000 && !views.IsCaughtUp(); ++turn) QTest::qWait(1);
+    const int ticks_to_catch_up = ticks;
+    QTest::qWait(30);
+
+    CHECK_FALSE(caught_up_after_one);
+    CHECK(views.IsCaughtUp());
+    CHECK(model->rowCount() == 20'000);
+    CHECK(ticks_to_catch_up > 2);
+    // Caught up, the next tick is an hour away.
+    CHECK(ticks <= ticks_to_catch_up + 1);
+}
+
+TEST_CASE("a tick with time to work goes on driving until nothing is behind") {
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 20'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options;
+    options.work_for = std::chrono::hours(1);
+    options.budget = DriveBudget{4'096, 4'096};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    views.Tick();
+
+    CHECK(views.IsCaughtUp());
+    CHECK(model->rowCount() == 20'000);
+}
+
+TEST_CASE("something is behind while the session has more to read, or a model's view more to look at") {
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 2'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(0);
+    options.budget = DriveBudget{4'096, kNoBudget};
+    LocalViews views(far.responder, options);
+
+    // No model at all, and a session that has read a little.
+    views.Tick();
+    const bool caught_up_with_the_session_behind = views.IsCaughtUp();
+    views.SetBudget(DriveBudget{kNoBudget, 100});
+    views.Tick();
+    const bool caught_up_with_no_model = views.IsCaughtUp();
+    // The session is read up; a view with a word to look for is not.
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    Filter with_a_word;
+    with_a_word.words = {"line"};
+    model->SetFilter(with_a_word);
+    views.Tick();
+    views.Tick();
+    const bool caught_up_with_the_view_behind = views.IsCaughtUp();
+    views.SetBudget(DriveBudget{kNoBudget, kNoBudget});
+    views.Tick();
+    views.Tick();
+
+    CHECK_FALSE(caught_up_with_the_session_behind);
+    CHECK(caught_up_with_no_model);
+    CHECK_FALSE(caught_up_with_the_view_behind);
+    CHECK(views.IsCaughtUp());
+    CHECK(model->rowCount() == 2'000);
+}
+
+TEST_CASE("a tick with no time to work drives once, however far behind") {
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 20'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(0);
+    options.budget = DriveBudget{4'096, 4'096};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    views.Tick();
+    views.Tick();
+    views.Tick();
+
+    CHECK(model->rowCount() > 0);
+    CHECK(model->rowCount() < 2'000);
+    CHECK_FALSE(views.IsCaughtUp());
 }
 
 TEST_CASE("the tick is a timer that can be paused") {

@@ -23,7 +23,7 @@ Two layers in one repository.
 | Dependencies | core: the standard library only. A regular expression engine, if one is ever used, is optional. |
 | Qt | None in core, which builds on a machine with no Qt. The adapter needs Qt 6.2 or newer and only QtCore. |
 | Platforms | Linux, amd64 and arm64 |
-| Threads and time | core starts no thread, reads no clock and never sleeps. The adapter starts no thread either; its tick is a timer on the caller's thread. |
+| Threads and time | core starts no thread, reads no clock and never sleeps. The adapter starts no thread either; its tick is a timer on the caller's thread, and it reads a clock for one thing, to bound how long a tick works. |
 | I/O | Through one seam, so tests and fuzzers run on memory. |
 | Output | None. Errors are returned. |
 
@@ -368,6 +368,14 @@ destroyed has its view dropped. While nobody is looking the tick can be
 paused; nothing is read meanwhile, and the first tick afterwards is one
 insertion however many rows there are by then.
 
+**A tick works for a while when something is behind.** A log that is opened
+has to be read, and a tick that read one budget's worth and then waited a
+tenth of a second for the next took a minute and a half over a day of the
+flood. So while the session or a view is behind, a tick goes on driving for
+eight milliseconds and the next follows at once, with the thread's other
+events in between; the same day is then in the list in under two seconds.
+Once everything has caught up the ticks are a tenth of a second apart again.
+
 **A list is told three things and no others:** rows inserted at the end, rows
 removed at the start, and a reset when the view starts another generation.
 One answer is at most one of each, however many rows it brought, so a flood
@@ -387,8 +395,35 @@ for the rows the list already had; rows that arrive together with the news
 that they exist were never read as empty and are only inserted.
 
 **Rows are the same height.** A row is one line of text, and whoever draws
-it should not wrap it: a list of equal rows can place any row by arithmetic,
-and one that has to measure rows cannot show a hundred million.
+it should not wrap it: equal rows can be placed by arithmetic, and rows that
+have to be measured cannot be a hundred million.
+
+**A Qt Quick list cannot be given all the rows.** It places each item by its
+distance in pixels from the top of all the rows, and that distance loses
+precision as it grows, as a 32-bit float does. Measured with Qt 6.2.4, a
+plain `ListView` of numbered rows 18 pixels high, put at its end, drawing
+with OpenGL and in software alike:
+
+| Rows | Distance between rows that should be 18 pixels apart |
+| --- | --- |
+| up to 1.8 million | 18 |
+| 2.5 million | 16 and 20 |
+| 4 million | 16 and 24 |
+| 8 million | 16 and 32 |
+| 16 million | 32: two rows drawn in each place |
+| 43.6 million, a day of the flood | 64 |
+
+So the adapter has a second model, the **window**: it stands on the first and has
+only the rows that are on the screen, from a first row that whoever draws it
+sets. The page draws every row of the window, with no scrolling of its own,
+and a scroll bar's position times the number of rows says which row is at
+the top. Nothing on the page is ever as tall as the log. A window that
+follows the end stays there as rows arrive; moving it away from the end
+stops that and moving it back resumes it, as a terminal does. When the
+window moves, every row of it is said to have changed, and no row is ever
+inserted or removed except at its end, when the view has fewer rows than
+fit. What is given up is the list's own pixel-smooth and flicked scrolling:
+a window moves by whole rows.
 
 **More rows than Qt can count.** Qt counts rows in an `int`. A view with more
 rows than that is shown up to its first 2,147,483,647, and the model says how
@@ -536,7 +571,7 @@ cut falls inside is not put back together.
 | 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
 | 3 (done) | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 (done) | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
-| 5 | Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
+| 5 (done) | The exchange, the Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
 | 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |
 
 ## Not planned for the first release
@@ -602,6 +637,16 @@ day of the flood:
 
 A view that lets everything through is the same path as one filtered by
 level: 0.4 s for the day, and 8 KiB held.
+
+The example program, a page of rows on the adapter, without a screen and
+drawing in software:
+
+| | |
+| --- | --- |
+| A day of the flood, 43.6 million rows, from start to the last row shown | under 2 s |
+| Items the page makes for rows | 35, the rows that fit a window 700 pixels high |
+| Resident memory with that day open | 145 MiB: 91 for the session and 54 for the program and Qt Quick |
+| A log growing by 50,500 lines a second for 45 s | 35 items throughout; 2.4 bytes resident for each new row |
 
 Both the memory and the speed of a view depend on how many streams it has.
 A block of the view carries eight bytes for every stream, and the next row is
@@ -679,6 +724,19 @@ when the view no longer begins at its first row, and past the last row a
 model can have; a row remembered from a generation that is gone; saying an
 answer was heard; a tick's budget; the names of models), and two in code that
 changed nothing, which was removed.
+
+The window runs under the same checker, through 3,000 random steps of its
+source changing and of being moved, resized and told to follow, and after
+every step it must be the rows of its source from its first row on. Of
+thirty-three bugs planted in it and in the tick's working time, twenty-five
+were caught as the tests stood, seven showed gaps now tested, and one was in
+code that changed nothing.
+
+No test of a model can see rows drawn in the wrong place. That was found by
+running the example on a virtual screen and looking at it, which is now a
+rule of the project for anything that is drawn. The example itself is run
+without a screen in CI over a log of known length: every line must be a row,
+and the page must have made items for a screenful and not for the log.
 The session's counts are checked against a recount from the rows at every
 step, and must be the same whatever views exist.
 

@@ -16,6 +16,7 @@ option(TAILDEX_BUILD_BENCH "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_FUZZ "Build the libFuzzer targets (needs Clang)" OFF)
 option(TAILDEX_BUILD_QT "Build the Qt adapter (needs QtCore 6.2 or newer)" OFF)
 option(TAILDEX_BUILD_QT_TESTS "Build the Qt adapter and its tests (needs QtCore and QtTest)" OFF)
+option(TAILDEX_BUILD_EXAMPLES "Build the Qt adapter and the example log page (needs Qt Quick)" OFF)
 option(TAILDEX_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_INSTALL "Generate the install rules and the CMake package" ${PROJECT_IS_TOP_LEVEL})
 set(TAILDEX_SANITIZE "" CACHE STRING "Sanitizers for every taildex target, e.g. address,undefined")
@@ -55,7 +56,7 @@ taildex_apply_build_flags(taildex)
 
 # --------------------------------------------------------------- the Qt adapter
 
-if(TAILDEX_BUILD_QT OR TAILDEX_BUILD_QT_TESTS)
+if(TAILDEX_BUILD_QT OR TAILDEX_BUILD_QT_TESTS OR TAILDEX_BUILD_EXAMPLES)
     add_subdirectory(qt)
 endif()
 
@@ -85,6 +86,11 @@ endif()
 
 if(TAILDEX_BUILD_FUZZ)
     add_subdirectory(fuzz)
+endif()
+
+# After the tests, so that the example's own test is one of them.
+if(TAILDEX_BUILD_EXAMPLES)
+    add_subdirectory(examples/logview)
 endif()
 
 # ---------------------------------------------------------------------- install

@@ -3,8 +3,10 @@
 #include "taildex/qt/local_views.h"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -52,7 +54,24 @@ void LocalViews::SetTicking(Ticking ticking) {
 void LocalViews::SetBudget(const session::DriveBudget& budget) { options_.budget = budget; }
 
 void LocalViews::Tick() {
-    responder_.Drive(options_.budget);
+    QElapsedTimer worked;
+    worked.start();
+
+    caught_up_ = DriveOnce();
+    while (!caught_up_ && worked.elapsed() < options_.work_for.count()) caught_up_ = DriveOnce();
+
+    // Behind: the next tick follows the thread's other events. Caught up:
+    // it waits its turn.
+    const std::chrono::milliseconds next = caught_up_ ? options_.tick : std::chrono::milliseconds(0);
+    if (timer_.intervalAsDuration() != next) timer_.setInterval(next);
+
+    emit ticked();
+}
+
+bool LocalViews::IsCaughtUp() const { return caught_up_; }
+
+bool LocalViews::DriveOnce() {
+    bool caught_up = responder_.Drive(options_.budget).caught_up;
 
     const auto is_gone = [](const QPointer<ViewListModel>& model) { return model.isNull(); };
     models_.erase(std::remove_if(models_.begin(), models_.end(), is_gone), models_.end());
@@ -60,9 +79,11 @@ void LocalViews::Tick() {
     for (const QPointer<ViewListModel>& model : models_) {
         const std::optional<session::Question> question = model->TakeQuestion();
         if (question) model->Accept(responder_.Reply(*question));
+
+        caught_up = caught_up && model->caughtUp();
     }
 
-    emit ticked();
+    return caught_up;
 }
 
 void LocalViews::Forget(session::AskerId asker) { responder_.Drop(asker); }

@@ -47,9 +47,22 @@ many good viewers that already exist.
 - **core**: C++17, standard library only, no threads of its own, no clock, no
   output. You call it; it never calls you back from somewhere else.
 - **Qt adapter** (optional, `-DTAILDEX_BUILD_QT=ON`, QtCore 6.2 or newer): a
-  `QAbstractListModel` over a view, and the timer that drives views in the
-  same process, for a Qt Quick `ListView` of rows that are all one height. It
-  starts no thread.
+  `QAbstractListModel` over a view, a second model of just the rows that are
+  on the screen, and the timer that drives views in the same process. It
+  starts no thread. Rows are all one height, and a page draws the window of
+  them that fits: a Qt Quick `ListView` given millions of rows places them
+  wrongly.
+
+`examples/logview` is a log page made with the adapter, to read and copy
+from:
+
+```sh
+cmake -S . -B build/example -DCMAKE_BUILD_TYPE=Release -DTAILDEX_BUILD_EXAMPLES=ON
+cmake --build build/example
+build/example/examples/logview/taildex-example-logview some.log another.log
+```
+
+It needs Qt Quick 6.2 or newer.
 
 ## Building
 

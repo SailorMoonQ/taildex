@@ -51,7 +51,14 @@ which account or organization it lives under. Do none of these unasked.
   (`-DTAILDEX_BUILD_QT=ON`), QtCore only. It starts no thread; its tick is a
   timer on the caller's thread. Its tests are in `tests/qt/`, built with
   `-DTAILDEX_BUILD_QT_TESTS=ON`, and run the model under Qt's own checker of
-  item models. Nothing outside `qt/` and `tests/qt/` may use Qt.
+  item models. Nothing outside `qt/`, `tests/qt/` and `examples/` may use Qt.
+- **`examples/`** (`-DTAILDEX_BUILD_EXAMPLES=ON`): a program to read and copy
+  from, the one place Qt Quick is used. It is not a product and grows no
+  features of its own; what it needs that a user would need too belongs in
+  the adapter.
+- **A change to anything that is drawn is looked at.** Run the example on a
+  screen, real or virtual, and look at what it draws; the tests of a model
+  cannot see rows drawn in the wrong place.
 - **Names in the adapter**: what Qt or QML calls by name (overrides, signals,
   properties, role names) is named as Qt names things, `camelCase`. Everything
   else there follows the rules under Code.

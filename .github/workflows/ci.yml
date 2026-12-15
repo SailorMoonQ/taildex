@@ -81,10 +81,11 @@ jobs:
         if: matrix.sanitize == ''
         run: scripts/check-consumer.sh build
 
-  # The one job with Qt in it: the Qt adapter, and its list model under Qt's
-  # own checker of item models. Everything else builds with no Qt at all.
+  # The one job with Qt in it: the Qt adapter with its models under Qt's own
+  # checker of item models, and the example page run without a screen.
+  # Everything else builds with no Qt at all.
   qt:
-    name: amd64, gcc 11, Qt 6.2 model tests
+    name: amd64, gcc 11, Qt 6.2 adapter and example
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -92,7 +93,10 @@ jobs:
       - name: Install Qt
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qt6-base-dev
+          sudo apt-get install -y --no-install-recommends \
+            qt6-base-dev qt6-declarative-dev libqt6opengl6-dev libgl1-mesa-dev \
+            qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript
 
       - name: Configure
         run: >
@@ -101,16 +105,20 @@ jobs:
           -DCMAKE_CXX_COMPILER=g++-11
           -DTAILDEX_SANITIZE=address,undefined
           -DTAILDEX_BUILD_QT_TESTS=ON
-          -DTAILDEX_BUILD_TOOLS=OFF
+          -DTAILDEX_BUILD_EXAMPLES=ON
           -DTAILDEX_BUILD_BENCH=OFF
 
       - name: Build
         run: |
-          cmake --build build -j "$(nproc)" --target taildex_qt_tests
+          cmake --build build -j "$(nproc)" --target taildex_qt_tests taildex-example-logview taildex-loggen
 
-      - name: Test
+      - name: Test the adapter
         run: |
           build/tests/qt/taildex_qt_tests
+
+      - name: Run the example without a screen
+        run: |
+          ctest --test-dir build -R example_logview --output-on-failure
 
   # libFuzzer writes the inputs: scripts for the index, lines for the formats,
   # bytes for the text cleaning. Short on purpose: it runs on every push, and
