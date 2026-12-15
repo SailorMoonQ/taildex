@@ -485,6 +485,24 @@ in under two seconds. Once there is nothing to do the ticks are a tenth of a
 second apart again. However many drives a tick makes, each model is told
 once, at its end.
 
+**A drive is as large as the time allows.** A tick stops driving once it
+has worked for eight milliseconds, but one drive is not cut short, and a
+budget is counted in bytes and rows: how long a megabyte takes depends on
+the caller's formats and matchers. Measured over the flood, a megabyte of a
+view's budget took 4 ms for a word, 10 ms for no filter, 15 ms for a plain
+pattern through `std::regex` and 213 ms for one that begins with `.*`, which
+is a page that answers a key five times a second. So the budget of a drive
+follows the time drives take: one that took longer than a tick is to work
+is followed by one with half the budget, one that took a quarter of that or
+less by one with twice, up to the budget that was set, and work that begins
+after a rest begins with a thousandth of it. A slow matcher makes a filter
+slow to finish; it does not make the page stutter. Opening a day of the
+flood takes what it took, 1.6 s.
+
+**A filter that is set is taken across at once**, by a tick that follows as
+the next thing the thread does, and not by whatever is left of a tenth of a
+second.
+
 How far apart ticks are, how long one works and how much one drive reads
 can each be changed while the ticks run. A longer wait set while a log is
 still being read does not hold the reading up: it is the wait of the tick
@@ -956,6 +974,13 @@ stream read a little at a time and a filter set meanwhile, and again with a
 filter set when all was quiet, the model then holds all of its view and a
 page that reads the counts each time the model has heard holds the last
 ones. Three bugs planted against it were caught.
+
+The budget that follows the time has four tests, with a matcher that
+takes fifty microseconds over a line by the clock, so that it is as slow in
+a checked build as in any. Five bugs planted in it: two caught as the tests
+first stood, and three gaps now tested (a long drive not followed by a
+smaller one, a budget that never grew back, a budget of nothing made into
+one).
 
 The interface is held from outside; see [The interface](#the-interface).
 The check was shown to fail with a header under `include/` that included one

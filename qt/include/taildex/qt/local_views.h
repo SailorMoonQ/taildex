@@ -20,12 +20,25 @@
 // never catch up, because a stream cannot be read or its filter was refused,
 // leaves nothing to do. This is the one place taildex reads a clock.
 //
+// One drive is not cut short, so a tick is only as short as its drives are.
+// A budget is counted in bytes and rows, and how long a byte takes depends on
+// the caller's formats and matchers. So the budget of a drive follows the
+// time drives take: one that took longer than work_for is followed by one
+// with half the budget, and one that took a quarter of it or less by one
+// with twice, never more than LocalViewsOptions::budget. Work that begins
+// after a rest begins with a thousandth of the budget, since nothing is
+// known yet of what it costs. A slow matcher makes the page read slowly; it
+// does not make it stutter. With work_for zero the budget is used as it is.
+//
 // However many drives a tick makes, each model is told once, at its end: a
 // flood is one insertion a tick.
 //
 // A model made by NewModel() reads through to the responder: a row that is
 // read is there, and no row is ever empty. When the model is destroyed its
 // view is dropped.
+//
+// A filter set on a model does not wait for the next tick: one follows at
+// once, so what the filter shows begins to arrive as soon as it is found.
 //
 // While nobody is looking the tick can be paused with SetTicking(). Nothing
 // is read meanwhile, and the first tick afterwards brings every model up to
@@ -55,7 +68,8 @@ struct LocalViewsOptions {
     // How long a tick goes on driving while there is something to do. Zero
     // is one drive a tick, whatever there is to do.
     std::chrono::milliseconds work_for{8};
-    // What one drive may read and what each view may spend in it.
+    // The most one drive may read and each view may spend in it; a drive is
+    // given less while drives take longer than work_for.
     DriveBudget budget{1024 * 1024, 1024 * 1024};
     MirrorOptions mirror;
     // The name of the first model's view at the responder; each later model
@@ -86,7 +100,8 @@ class LocalViews final : public QObject {
 
     // What was given in LocalViewsOptions can be changed while it runs.
 
-    // What a drive may read and each view may spend, from the next tick on.
+    // The most a drive may read and each view may spend, from the next tick
+    // on.
     void SetBudget(const DriveBudget& budget);
 
     // How far apart ticks are when nothing is behind. A tick that is waiting
@@ -109,6 +124,11 @@ class LocalViews final : public QObject {
     void ticked();
 
  private:
+    // What the next drive may do: the budget that was set, halved as often
+    // as drives have been found too long.
+    [[nodiscard]] DriveBudget BudgetOfADrive() const;
+    // One drive, timed.
+    void DriveOnce();
     void Forget(AskerId asker);
     // Carries each model's question to the responder and the answer back.
     void TellTheModels();
@@ -119,6 +139,11 @@ class LocalViews final : public QObject {
     std::vector<QPointer<ViewListModel>> models_;
     AskerId next_asker_ = 0;
     bool has_nothing_to_do_ = false;
+    // The last tick left nothing to do, or there has been none yet.
+    bool has_rested_ = true;
+    // A drive is never given less than a thousandth of the budget.
+    static constexpr int kMostBudgetHalvings = 10;
+    int budget_halvings_ = 0;
 };
 
 }  // namespace taildex::qt

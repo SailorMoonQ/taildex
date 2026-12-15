@@ -10,6 +10,7 @@
 // and reorders (support/bad_wire.h). Streams are written in the letter format
 // of support/letter_levels.h.
 //
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -37,12 +39,14 @@
 #include "support/test_matchers.h"
 #include "taildex/exchange.h"
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/memory_source.h"
 #include "taildex/mirror.h"
 #include "taildex/qt/local_views.h"
 #include "taildex/qt/view_list_model.h"
 #include "taildex/responder.h"
 #include "taildex/session.h"
+#include "taildex/source.h"
 #include "taildex/view.h"
 
 #include "rigs.h"
@@ -312,6 +316,36 @@ TEST_CASE("a model whose matcher threw is reset, has no rows, and says what was 
     CHECK(local.model->WhyRefused()->detail == "thrown at boom");
 }
 
+TEST_CASE("a filter set on a model is taken across at once, not at the next tick") {
+    int argc = 1;
+    char name[] = "taildex_qt_tests";
+    char* argv[] = {name, nullptr};
+    QCoreApplication application(argc, argv);
+    Far far;
+    far.sources[0]->Append("I one\nE two\n");
+    LocalViewsOptions options;
+    options.tick = std::chrono::hours(1);
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    views.Tick();
+    views.Tick();
+    views.Start();
+    const int rows_unfiltered = model->rowCount();
+
+    // The next tick is an hour away.
+    model->SetFilter(OnlyErrors());
+    for (int turn = 0; turn < 200 && model->rowCount() != 1; ++turn) QTest::qWait(1);
+    const int rows_of_errors = model->rowCount();
+    views.SetTicking(taildex::qt::Ticking::kPaused);
+    model->SetFilter(Filter{});
+    QTest::qWait(30);
+
+    // And while the ticks are paused, a filter that is set waits with them.
+    CHECK(rows_unfiltered == 2);
+    CHECK(rows_of_errors == 1);
+    CHECK(model->rowCount() == 0);
+}
+
 TEST_CASE("how far apart ticks are can be changed while they run") {
     int argc = 1;
     char name[] = "taildex_qt_tests";
@@ -365,6 +399,151 @@ TEST_CASE("a longer wait between ticks, set while a log is being read, does not 
     CHECK_FALSE(done_after_one);
     CHECK(views.HasNothingToDo());
     CHECK(model->rowCount() == 20'000);
+}
+
+// A matcher that takes its time over every line: fifty microseconds, by the
+// clock, so that it is as slow in a build that is checked as in one that is
+// not.
+class SlowMatcher final : public taildex::Matcher {
+ public:
+    void Begin() override {}
+    bool Take(std::string_view) override {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+        while (std::chrono::steady_clock::now() < until) {
+        }
+        return true;
+    }
+};
+
+TEST_CASE("a slow matcher makes drives smaller, not ticks longer") {
+    Far far;
+    far.session.AddMatcher("slow", [](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<SlowMatcher>();
+        return made;
+    });
+    std::string lines;
+    for (int line = 0; line < 12'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    // A budget that would take all of it in one drive, six tenths of a
+    // second of matching, and a tick that is to work for five milliseconds.
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(5);
+    options.budget = DriveBudget{kNoBudget, 1024 * 1024};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    Filter filter;
+    filter.matcher = "slow";
+    model->SetFilter(filter);
+
+    views.Tick();
+    views.Tick();
+    std::vector<std::chrono::nanoseconds> tick_times;
+    for (int tick = 0; tick < 10'000 && !views.HasNothingToDo(); ++tick) {
+        const auto started = std::chrono::steady_clock::now();
+        views.Tick();
+        tick_times.push_back(std::chrono::steady_clock::now() - started);
+    }
+
+    // With the budget as it was set, the first drive would have done it all.
+    // It took many ticks instead, and once the budget had come down, the
+    // usual one was short.
+    REQUIRE(views.HasNothingToDo());
+    CHECK(model->rowCount() == 12'000);
+    REQUIRE(tick_times.size() > 20);
+    std::sort(tick_times.begin(), tick_times.end());
+    CHECK(tick_times[tick_times.size() / 2] < std::chrono::milliseconds(40));
+}
+
+TEST_CASE("a drive that took too long is followed by smaller ones, with no rest between") {
+    Far far;
+    far.session.AddMatcher("slow", [](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<SlowMatcher>();
+        return made;
+    });
+    std::string lines;
+    for (int line = 0; line < 12'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(5);
+    options.budget = DriveBudget{kNoBudget, 1024 * 1024};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+    Filter filter;
+    filter.matcher = "slow";
+    model->SetFilter(filter);
+    views.Tick();
+    views.Tick();
+    const bool was_still_working = !views.HasNothingToDo();
+
+    // A budget set while it works is used whole at once: a drive of it is a
+    // thousand lines and more, fifty milliseconds of matching, and what is
+    // left is ten such drives. Halved until a drive fits, it is many more.
+    views.SetBudget(DriveBudget{kNoBudget, 16 * 1024});
+    int ticks = 0;
+    do {
+        views.Tick();
+        ++ticks;
+    } while (!views.HasNothingToDo() && ticks < 100'000);
+
+    REQUIRE(was_still_working);
+    CHECK(model->rowCount() == 12'000);
+    CHECK(ticks > 40);
+}
+
+// A source that counts how often it is looked at, which is once a drive.
+class CountedSource final : public taildex::Source {
+ public:
+    explicit CountedSource(std::string text) : inner_(std::move(text)) {}
+
+    taildex::SourceState Stat() override {
+        ++looks;
+        return inner_.Stat();
+    }
+    taildex::Chunk Read(std::uint64_t offset, std::size_t max) override { return inner_.Read(offset, max); }
+
+    int looks = 0;
+
+ private:
+    MemorySource inner_;
+};
+
+TEST_CASE("work that begins small is soon given the whole budget when its drives are quick") {
+    Session session;
+    std::string lines;
+    for (int line = 0; line < 300'000; ++line) lines += "line\n";
+    auto owned = std::make_unique<CountedSource>(lines);
+    CountedSource* const source = owned.get();
+    session.AddStream("stream", std::move(owned), StreamOptions{});
+    Responder responder(session);
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(1'000);
+    options.budget = DriveBudget{kNoBudget, 64 * 1024};
+    LocalViews views(responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    for (int tick = 0; tick < 100 && !views.HasNothingToDo(); ++tick) views.Tick();
+
+    // Ten doublings from a thousandth of the budget, and then five drives of
+    // all of it. Left at a thousandth it would be thousands.
+    REQUIRE(views.HasNothingToDo());
+    CHECK(model->rowCount() == 300'000);
+    CHECK(source->looks < 100);
+}
+
+TEST_CASE("a budget of nothing to read stays nothing, however it is cut") {
+    Far far;
+    far.sources[0]->Append("I a\nI b\nI c\n");
+    LocalViewsOptions options;
+    options.work_for = std::chrono::milliseconds(5);
+    options.budget = DriveBudget{0, kNoBudget};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    for (int tick = 0; tick < 5; ++tick) views.Tick();
+
+    CHECK(model->rowCount() == 0);
 }
 
 TEST_CASE("how long a tick works can be changed while it runs") {

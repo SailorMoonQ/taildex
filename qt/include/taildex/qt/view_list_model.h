@@ -135,6 +135,9 @@ class ViewListModel final : public QAbstractListModel {
     void wantsToAsk();
     // An answer was taken.
     void heard();
+    // Another filter was set, and the view is not asked for it yet: an owner
+    // that would rather not leave that to its next tick asks now.
+    void filterSet();
     void caughtUpChanged();
     void viewRowCountChanged();
 

@@ -107,6 +107,7 @@ AskerId ViewListModel::Asker() const { return asker_; }
 void ViewListModel::SetFilter(Filter filter) {
     mirror_.SetFilter(std::move(filter));
     Show(mirror_.State());
+    emit filterSet();
 }
 
 std::optional<Question> ViewListModel::TakeQuestion() { return mirror_.TakeQuestion(); }

@@ -941,8 +941,9 @@ What to know:
   Measured over a day of the flood: 3.2 s for a matcher that looks for a run
   of characters, 3.7 for the built-in words, and about 11 for the
   `std::regex` above with a plain pattern, which is 12 ms for each megabyte
-  a view looks at. A page that stutters under a slow matcher is given less
-  to do at a time with `SetBudget()`.
+  a view looks at. With `LocalViews` a slow matcher makes a filter slow to
+  finish, not the page slow to answer: a drive is given less to do while
+  drives take long.
 - **A matcher that does not return stops everything.** taildex has no
   thread and no clock, so it cannot cut a matcher short. `std::regex` tries
   every way a pattern might match, and a pattern such as `(a*)*b` keeps it
