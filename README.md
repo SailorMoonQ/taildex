@@ -8,14 +8,14 @@ You give it a set of log files that are still being written. It answers
 "how many records are there at each level", and it does so without keeping the
 text of the log in memory. Drawing the rows is yours.
 
-**Status: the engine is written; its interface is not settled and the Qt
-adapter does not exist.** Streams can be followed, merged by time, read by
-row, and filtered by level, by stream and by words, with counts by level and
-by stream. A view can be looked at from another process or another machine:
-what passes between the two is plain data, and both ends are here. All of it
-is tested and measured. The session and its views are not installed yet, so
-there is nothing to link against beyond the `Source` types: their shape has
-still to meet the Qt adapter, which is the next piece of work. See
+**Status: the engine and the Qt adapter are written; their interface is not
+settled.** Streams can be followed, merged by time, read by row, and filtered
+by level, by stream and by words, with counts by level and by stream. A view
+can be looked at from another process or another machine: what passes between
+the two is plain data, and both ends are here. A Qt list model stands on
+that. All of it is tested and measured. The session, the exchange and the
+adapter are not installed yet, so there is nothing to link against beyond
+the `Source` types: settling their interface is the next piece of work. See
 [docs/design.md](docs/design.md) for what is planned and in what order.
 
 ## Why
@@ -46,9 +46,10 @@ many good viewers that already exist.
 
 - **core**: C++17, standard library only, no threads of its own, no clock, no
   output. You call it; it never calls you back from somewhere else.
-- **Qt adapter** (planned, optional): a `QAbstractListModel` over a core view,
-  and the timer that drives it, for a Qt Quick `ListView` of rows that are all
-  one height.
+- **Qt adapter** (optional, `-DTAILDEX_BUILD_QT=ON`, QtCore 6.2 or newer): a
+  `QAbstractListModel` over a view, and the timer that drives views in the
+  same process, for a Qt Quick `ListView` of rows that are all one height. It
+  starts no thread.
 
 ## Building
 

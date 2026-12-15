@@ -81,8 +81,8 @@ jobs:
         if: matrix.sanitize == ''
         run: scripts/check-consumer.sh build
 
-  # The one job with Qt in it: the view's states held to a Qt list model under
-  # Qt's own checker of item models. Everything else builds with no Qt at all.
+  # The one job with Qt in it: the Qt adapter, and its list model under Qt's
+  # own checker of item models. Everything else builds with no Qt at all.
   qt:
     name: amd64, gcc 11, Qt 6.2 model tests
     runs-on: ubuntu-22.04

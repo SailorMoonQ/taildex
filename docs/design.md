@@ -138,10 +138,11 @@ somewhere else; see [Looking from somewhere else](#looking-from-somewhere-else).
 A caller whose list is in the same process as its streams uses the same two,
 with nothing in between.
 
-**Qt adapter** turns the difference between two states of a view into model
-signals: rows inserted at the end, rows removed at the start, or a reset. It
-fetches text only for the rows a list asks for. Whether the list sticks to
-its last row is its own business, not the view's.
+**Qt adapter** is a list model that stands on a mirror, and the tick for
+views that are in the same process; see
+[A view as a Qt list model](#a-view-as-a-qt-list-model). It needs QtCore and
+nothing else of Qt. Whether a list sticks to its last row is its own
+business, not the view's.
 
 ## A view only changes at its ends
 
@@ -347,6 +348,55 @@ the row is asked for. A stream that was cut short since the session last
 looked gives what is left of the line, until the next poll finds the stream
 changed and starts another generation. A mirror keeps the text it was given
 for as long as that generation lasts.
+
+## A view as a Qt list model
+
+One row of the model is one row of a view, and the model's roles are what a
+row says: its text, whether the text is here, its level, which line of which
+stream it is, whether it begins its record, whether it was cut, its time, who
+it is from, where its message begins, and why it could not be read when it
+could not. The model stands on a mirror, so the view may be in this process
+or anywhere else and the model is the same.
+
+**The model starts no thread and no timer.** Whoever owns it takes its next
+question on a tick and hands it each answer. For a view in the same process
+that owner is in the adapter too: an object that stands on a responder and,
+on a timer of the thread it lives on, drives the responder and carries every
+model's question across and back. Models made by it read straight through to
+the responder, so no row of theirs is ever empty, and a model that is
+destroyed has its view dropped. While nobody is looking the tick can be
+paused; nothing is read meanwhile, and the first tick afterwards is one
+insertion however many rows there are by then.
+
+**A list is told three things and no others:** rows inserted at the end, rows
+removed at the start, and a reset when the view starts another generation.
+One answer is at most one of each, however many rows it brought, so a flood
+is one insertion a tick.
+
+**Nothing is said from inside a read.** A list is in the middle of reading
+when it asks a model for data, and a model that sent a signal there would be
+changing under it. Every signal is sent when the owner hands over an answer
+or changes the filter. When a read finds a row that is not here, the model
+leaves a note for the event loop, and after the read is over it says once
+that it wants to ask; an owner that would rather not wait for its next tick
+listens for that.
+
+**A row whose text has not arrived** has every role empty but the one that
+says whether it is here. When the text comes the model says the row changed,
+for the rows the list already had; rows that arrive together with the news
+that they exist were never read as empty and are only inserted.
+
+**Rows are the same height.** A row is one line of text, and whoever draws
+it should not wrap it: a list of equal rows can place any row by arithmetic,
+and one that has to measure rows cannot show a hundred million.
+
+**More rows than Qt can count.** Qt counts rows in an `int`. A view with more
+rows than that is shown up to its first 2,147,483,647, and the model says how
+many the view has.
+
+**Names.** The adapter's classes are Qt objects. What Qt or QML calls by
+name (overrides, signals, properties, role names) is named as Qt names
+things; the rest follows the names used everywhere else here.
 
 ## What a line is
 
@@ -614,8 +664,21 @@ A filtered view is held to its filter applied to all of the session's rows
 at once, by a filter written apart from the one under test: 300 rounds of
 random streams, filters and budgets, with streams growing, filters changing
 and streams replaced along the way. While it fills, a view must be the
-beginning of what it will be. A Qt list model of a filtered view of two
-streams runs under Qt's checker through the same kinds of change.
+beginning of what it will be.
+
+The Qt list model runs under Qt's own checker of item models, which fails
+when a model's signals and its answers disagree, in its fatal mode. It is fed
+two ways: with the view in the same process, through 3,000 random steps of
+streams growing, being cut and replaced, filters changing and ticks of any
+budget; and with the view somewhere else, through 4,000 steps across the
+wire that loses, repeats and reorders. Each run ends with every row of the
+model held to the view's. Thirty-nine bugs planted in the adapter: twenty-eight
+caught as the tests stood, nine gaps now tested (a change said across a
+reset; an index of a row that is gone; asking to ask a second time; a record
+when the view no longer begins at its first row, and past the last row a
+model can have; a row remembered from a generation that is gone; saying an
+answer was heard; a tick's budget; the names of models), and two in code that
+changed nothing, which was removed.
 The session's counts are checked against a recount from the rows at every
 step, and must be the same whatever views exist.
 

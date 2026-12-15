@@ -47,9 +47,14 @@ which account or organization it lives under. Do none of these unasked.
 - **`tests/support/`**: what the tests and the fuzz targets share. The index
   is held against its text by `index_script`, and a change to what the index
   promises changes that check in the same commit.
-- **Qt adapter** (planned): its own build target, off by default, QtCore only.
-  Until it exists, Qt appears in one place, `tests/qt/`, which is built only
-  with `-DTAILDEX_BUILD_QT_TESTS=ON` and holds the view to a Qt list model.
+- **Qt adapter** (`qt/`): its own build target, off by default
+  (`-DTAILDEX_BUILD_QT=ON`), QtCore only. It starts no thread; its tick is a
+  timer on the caller's thread. Its tests are in `tests/qt/`, built with
+  `-DTAILDEX_BUILD_QT_TESTS=ON`, and run the model under Qt's own checker of
+  item models. Nothing outside `qt/` and `tests/qt/` may use Qt.
+- **Names in the adapter**: what Qt or QML calls by name (overrides, signals,
+  properties, role names) is named as Qt names things, `camelCase`. Everything
+  else there follows the rules under Code.
 - Tests, tools and benchmarks build only when taildex is the top-level
   project. `scripts/check-consumer.sh` holds that, and holds both ways of
   using the library from another project.

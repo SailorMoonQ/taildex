@@ -14,7 +14,8 @@ option(TAILDEX_BUILD_TESTS "Build the tests (fetches Catch2 v3 when none is inst
 option(TAILDEX_BUILD_TOOLS "Build the developer tools (taildex-loggen)" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_BENCH "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_FUZZ "Build the libFuzzer targets (needs Clang)" OFF)
-option(TAILDEX_BUILD_QT_TESTS "Build the tests that need QtCore and QtTest" OFF)
+option(TAILDEX_BUILD_QT "Build the Qt adapter (needs QtCore 6.2 or newer)" OFF)
+option(TAILDEX_BUILD_QT_TESTS "Build the Qt adapter and its tests (needs QtCore and QtTest)" OFF)
 option(TAILDEX_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_INSTALL "Generate the install rules and the CMake package" ${PROJECT_IS_TOP_LEVEL})
 set(TAILDEX_SANITIZE "" CACHE STRING "Sanitizers for every taildex target, e.g. address,undefined")
@@ -51,6 +52,12 @@ target_include_directories(taildex
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(taildex PRIVATE TAILDEX_VERSION="${PROJECT_VERSION}")
 taildex_apply_build_flags(taildex)
+
+# --------------------------------------------------------------- the Qt adapter
+
+if(TAILDEX_BUILD_QT OR TAILDEX_BUILD_QT_TESTS)
+    add_subdirectory(qt)
+endif()
 
 # ------------------------------------------------------ developer-only targets
 
