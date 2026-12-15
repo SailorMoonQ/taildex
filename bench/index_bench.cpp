@@ -3,7 +3,7 @@
 //
 // taildex-bench-index - what indexing a log costs, and what it buys.
 //
-//   taildex-bench-index [packed|plain|streams|open|merged|filter] [seconds, default 3600] [flood|steady]
+//   taildex-bench-index [packed|plain|streams|open|merged|filter|exchange] [seconds, default 3600] [flood|steady]
 //
 // It writes the log to a file of its own under the temporary directory, so
 // that the text is on disk and not in this process, and then measures one
@@ -34,6 +34,11 @@
 //            long a view takes to fill and what it holds, by level, by a
 //            word that some records have, and by a word that none has
 //
+//   exchange what looking at a view through a mirror costs, with both ends in
+//            this process: a tick's question and answer, a screen of rows
+//            read at the end and after a jump to anywhere, and what the
+//            mirror holds
+//
 // One thing a run, because the resident memory of the second would be
 // measured on a heap the first had already grown.
 //
@@ -51,6 +56,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -58,6 +64,9 @@
 
 #include "format/format.h"
 #include "index/line_index.h"
+#include "session/exchange.h"
+#include "session/mirror.h"
+#include "session/responder.h"
 #include "session/session.h"
 #include "session/view.h"
 #include "synth/synthetic_log.h"
@@ -562,6 +571,72 @@ int MeasureFilter(const LogFile& log) {
     return 0;
 }
 
+// Looks at the log through a mirror whose responder is in this process, as a
+// list on a screen would: a tick, then the rows it shows.
+int MeasureExchange(const LogFile& log) {
+    using namespace std::chrono_literals;
+    constexpr std::size_t kScreenRows = 40;
+    constexpr int kRounds = 2000;
+
+    taildex::session::Session session;
+    taildex::session::StreamOptions options;
+    options.format = taildex::format::PythonLoggingFormat(0s);
+    session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
+    taildex::session::Responder responder(session);
+    taildex::session::ViewMirror mirror(1, taildex::session::MirrorOptions{}, [&responder](const taildex::session::Question& question) {
+        return responder.Reply(question);
+    });
+
+    const taildex::session::DriveBudget budget{kAdvanceBudgetBytes, kAdvanceBudgetBytes};
+    const auto tick = [&] {
+        responder.Drive(budget);
+        if (const std::optional<taildex::session::Question> question = mirror.TakeQuestion()) {
+            mirror.Accept(responder.Reply(*question));
+        }
+    };
+    const Clock::time_point opened = Clock::now();
+    tick();
+    while (!mirror.State().caught_up) tick();
+    const double open_seconds = SecondsSince(opened);
+    const taildex::session::ViewState state = mirror.State();
+
+    // A tick with nothing new, the list at the end: the question, the answer
+    // with the rows at the end, and taking it.
+    const Clock::time_point idle_started = Clock::now();
+    for (int round = 0; round < kRounds; ++round) tick();
+    const double idle_seconds = SecondsSince(idle_started);
+
+    // A screen at the end, which the tick has already brought.
+    std::size_t rows_read = 0;
+    const Clock::time_point end_started = Clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        rows_read += mirror.Rows(state.generation, state.end_row - kScreenRows, kScreenRows).rows.size();
+    }
+    const double end_seconds = SecondsSince(end_started);
+
+    // A screen somewhere else every time: nothing of it is held, so each is a
+    // question and an answer of a block or two.
+    std::uint64_t random = 0x9E3779B97F4A7C15ULL;
+    const Clock::time_point jump_started = Clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        const std::uint64_t first_row = random % (state.end_row - kScreenRows);
+        rows_read += mirror.Rows(state.generation, first_row, kScreenRows).rows.size();
+    }
+    const double jump_seconds = SecondsSince(jump_started);
+
+    std::printf("%-28s %.2f s until the mirror has the whole log, %llu rows\n", "through a mirror",
+                open_seconds, static_cast<unsigned long long>(state.end_row));
+    std::printf("%-28s %.1f microseconds\n", "a tick with nothing new", idle_seconds * 1e6 / kRounds);
+    std::printf("%-28s %.1f microseconds\n", "a screen of 40 at the end", end_seconds * 1e6 / kRounds);
+    std::printf("%-28s %.1f microseconds\n", "a screen of 40 after a jump", jump_seconds * 1e6 / kRounds);
+    std::printf("%-28s %.1f KiB (%zu rows read)\n", "the mirror holds",
+                static_cast<double>(mirror.MemoryBytes()) / 1024.0, rows_read);
+    return 0;
+}
+
 int MeasureOpen(const LogFile& log) {
     const int warm = OpenOnce(log, "open, file in page cache");
     if (warm != 0) return warm;
@@ -587,11 +662,11 @@ int main(int argc, char** argv) {
         if (parsed.ec != std::errc() || parsed.ptr != end) flood_seconds = 0;
     }
     const bool known_way = way == "packed" || way == "plain" || way == "streams" || way == "open" ||
-                           way == "merged" || way == "filter";
+                           way == "merged" || way == "filter" || way == "exchange";
     const bool known_shape = shape == "flood" || shape == "steady";
     if (argc > 4 || flood_seconds <= 0 || !known_way || !known_shape) {
         std::fprintf(stderr,
-                     "usage: taildex-bench-index [packed|plain|streams|open|merged|filter] [seconds] [flood|steady]\n");
+                     "usage: taildex-bench-index [packed|plain|streams|open|merged|filter|exchange] [seconds] [flood|steady]\n");
         return kExitUsage;
     }
 
@@ -615,6 +690,7 @@ int main(int argc, char** argv) {
     if (way == "plain") return MeasurePlain(flood, lines_per_second);
     if (way == "open") return MeasureOpen(flood);
     if (way == "filter") return MeasureFilter(flood);
+    if (way == "exchange") return MeasureExchange(flood);
 
     const int packed = MeasurePacked(flood, lines_per_second);
     return packed != 0 ? packed : MeasureRecords(flood, lines_per_second);

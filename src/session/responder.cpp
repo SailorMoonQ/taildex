@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The taildex Authors
+#include "session/responder.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include "session/exchange.h"
+#include "session/session.h"
+#include "session/view.h"
+
+namespace taildex::session {
+namespace {
+
+// How many rows are read from a view at a time while an answer is filled.
+constexpr std::size_t kRowsAtATime = 32;
+
+Answer Refuse(Refusal why) {
+    Answer answer;
+    answer.what = Refused{why};
+    return answer;
+}
+
+// The rows at the end of a view that stands at `state` that `look` asks for:
+// the last so many, or all when it has fewer, and of those the ones the
+// asker does not say it holds.
+RowRange RowsAtEnd(const ViewState& state, const Look& look) {
+    const std::uint64_t at_end = std::min(look.rows_at_end, state.end_row - state.first_row);
+    const std::uint64_t first_at_end = state.end_row - at_end;
+
+    // What the asker holds, it holds of the generation it knows.
+    const bool knows_the_generation = look.generation == state.generation;
+    const std::uint64_t first_row = knows_the_generation ? std::max(first_at_end, look.rows_at_end_from) : first_at_end;
+
+    // From there to the end, which is where adding rows stops.
+    return RowRange{first_row, look.rows_at_end};
+}
+
+// The rows of one answer: each row once, and no more of them than an answer
+// may carry.
+class RowsOfAnswer {
+ public:
+    RowsOfAnswer(View& view, const ViewState& state, const ResponderOptions& options)
+        : view_(view), state_(state), options_(options) {}
+
+    // Adds the rows of `range` that the view has and the answer does not.
+    void Add(const RowRange& range) {
+        const std::uint64_t first_row = std::max(range.first_row, state_.first_row);
+        if (first_row >= state_.end_row) return;
+
+        const bool runs_past_the_end = range.row_count >= state_.end_row - range.first_row;
+        const std::uint64_t end_row = runs_past_the_end ? state_.end_row : range.first_row + range.row_count;
+
+        std::uint64_t row = first_row;
+        while (row < end_row) {
+            const std::size_t wanted = static_cast<std::size_t>(std::min<std::uint64_t>(end_row - row, kRowsAtATime));
+            RowsRead read = view_.ReadRows(state_.generation, row, wanted);
+            if (read.rows.empty()) return;
+
+            for (Row& read_row : read.rows) {
+                if (IsFull()) return;
+                if (Has(read_row.row)) continue;
+
+                text_bytes_ += read_row.text.size();
+                rows_.push_back(std::move(read_row));
+            }
+            row += read.rows.size();
+        }
+    }
+
+    [[nodiscard]] std::vector<Row> Take() { return std::move(rows_); }
+
+ private:
+    [[nodiscard]] bool IsFull() const {
+        if (rows_.empty()) return false;
+
+        return rows_.size() >= options_.max_rows_per_answer || text_bytes_ >= options_.max_text_bytes_per_answer;
+    }
+
+    [[nodiscard]] bool Has(std::uint64_t row) const {
+        return std::any_of(rows_.begin(), rows_.end(), [row](const Row& held) { return held.row == row; });
+    }
+
+    View& view_;
+    const ViewState& state_;
+    const ResponderOptions& options_;
+    std::vector<Row> rows_;
+    std::size_t text_bytes_ = 0;
+};
+
+}  // namespace
+
+struct Responder::Held {
+    Held(AskerId asker_id, std::uint64_t serial, Session& session, Filter filter)
+        : asker(asker_id), filter_serial(serial), view(session, std::move(filter)) {}
+
+    AskerId asker = 0;
+    // Which of the asker's filters the view has.
+    std::uint64_t filter_serial = 0;
+    View view;
+    std::uint64_t drives_since_asked = 0;
+};
+
+Responder::Responder(Session& session) : Responder(session, ResponderOptions{}) {}
+
+Responder::Responder(Session& session, const ResponderOptions& options) : session_(session), options_(options) {}
+
+Responder::~Responder() = default;
+
+Answer Responder::Reply(const Question& question) {
+    Answer answer = question.protocol == kProtocol
+                        ? std::visit([this](const auto& what) { return ReplyTo(what); }, question.what)
+                        : Refuse(Refusal::kUnknownProtocol);
+    answer.id = question.id;
+    return answer;
+}
+
+ViewState Responder::Drive(const DriveBudget& budget) {
+    const ViewState state = session_.Poll(budget.poll_bytes);
+
+    for (const std::unique_ptr<Held>& held : views_) {
+        held->view.Advance(budget.view_units);
+        ++held->drives_since_asked;
+    }
+
+    return state;
+}
+
+std::vector<ViewHeld> Responder::Views() const {
+    std::vector<ViewHeld> views;
+    for (const std::unique_ptr<Held>& held : views_) {
+        ViewHeld view;
+        view.asker = held->asker;
+        view.drives_since_asked = held->drives_since_asked;
+        view.memory_bytes = held->view.MemoryBytes();
+        views.push_back(view);
+    }
+
+    return views;
+}
+
+void Responder::Drop(AskerId asker) {
+    const auto is_askers = [asker](const std::unique_ptr<Held>& held) { return held->asker == asker; };
+    views_.erase(std::remove_if(views_.begin(), views_.end(), is_askers), views_.end());
+}
+
+Answer Responder::ReplyTo(const Look& look) {
+    if (FilterIsTooLarge(look.filter)) return Refuse(Refusal::kFilterTooLarge);
+
+    Held* held = Find(look.asker);
+    if (held == nullptr) {
+        if (views_.size() >= options_.max_views) return Refuse(Refusal::kTooManyViews);
+
+        views_.push_back(std::make_unique<Held>(look.asker, look.filter_serial, session_, look.filter));
+        held = views_.back().get();
+    } else if (look.filter_serial > held->filter_serial) {
+        held->view.SetFilter(look.filter);
+        held->filter_serial = look.filter_serial;
+    }
+    held->drives_since_asked = 0;
+
+    Seen seen;
+    seen.asker = look.asker;
+    seen.filter_serial = held->filter_serial;
+    seen.state = held->view.State();
+    seen.rows = RowsFor(held->view, seen.state, look);
+
+    // A row number means something only in the generation it was read in.
+    const bool same_generation = look.generation == seen.state.generation;
+    if (look.record_of && same_generation) {
+        const std::optional<RecordRows> record = held->view.RecordOf(seen.state.generation, *look.record_of);
+        if (record) seen.record = RecordFound{*look.record_of, *record};
+    }
+
+    if (look.counts == Wanted::kYes) seen.counts = session_.CountsSoFar();
+    if (look.streams == Wanted::kYes) seen.streams = session_.Streams();
+
+    Answer answer;
+    answer.what = std::move(seen);
+    return answer;
+}
+
+Answer Responder::ReplyTo(const Leave& leave) {
+    Drop(leave.asker);
+
+    Answer answer;
+    answer.what = Left{leave.asker};
+    return answer;
+}
+
+bool Responder::FilterIsTooLarge(const Filter& filter) const {
+    if (filter.words.size() > options_.max_filter_words) return true;
+    if (filter.streams_left_out.size() > options_.max_filter_streams) return true;
+
+    return std::any_of(filter.words.begin(), filter.words.end(), [this](const std::string& word) {
+        return word.size() > options_.max_filter_word_bytes;
+    });
+}
+
+Responder::Held* Responder::Find(AskerId asker) {
+    for (const std::unique_ptr<Held>& held : views_) {
+        if (held->asker == asker) return held.get();
+    }
+
+    return nullptr;
+}
+
+std::vector<Row> Responder::RowsFor(View& view, const ViewState& state, const Look& look) const {
+    RowsOfAnswer rows(view, state, options_);
+
+    // The end first: whoever asked for it is looking at it.
+    if (look.rows_at_end > 0) rows.Add(RowsAtEnd(state, look));
+
+    // The numbers of the other rows are of the generation the asker knew. A
+    // question lists no more ranges than an answer has rows.
+    if (look.generation != state.generation) return rows.Take();
+
+    const std::size_t ranges = std::min(look.rows.size(), options_.max_rows_per_answer);
+    for (std::size_t range = 0; range < ranges; ++range) rows.Add(look.rows[range]);
+
+    return rows.Take();
+}
+
+}  // namespace taildex::session

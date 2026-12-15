@@ -138,7 +138,7 @@ jobs:
 
       - name: Fuzz each target for twenty seconds
         run: |
-          for target in index format text; do
+          for target in index format text exchange mirror; do
             echo "::group::$target"
             build/fuzz/taildex-fuzz-$target -max_total_time=20 -max_len=4096 -print_final_stats=1
             echo "::endgroup::"

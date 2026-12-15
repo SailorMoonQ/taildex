@@ -54,7 +54,13 @@ caller's choice.
                  |
   ---------------+---------------  no Qt below this line
                  |
-             Session               the interface of core
+            ViewMirror             beside whoever looks: never waits
+                 :
+        questions and answers      plain data; carrying them is the caller's
+                 :
+             Responder             beside the streams: a view for each asker
+                 |
+             Session               streams, and their rows in one order
             /    |    \
     LineIndex  Format  View
         |
@@ -126,6 +132,11 @@ filter stands on the session's own; see [Filtered views](#filtered-views).
 ask for rows by number. Index encoding, truncation, merging and incremental
 filtering sit behind it. It lives under `src/` until its shape has met the Qt
 adapter.
+
+**Responder and ViewMirror** are the two ends of looking at a view from
+somewhere else; see [Looking from somewhere else](#looking-from-somewhere-else).
+A caller whose list is in the same process as its streams uses the same two,
+with nothing in between.
 
 **Qt adapter** turns the difference between two states of a view into model
 signals: rows inserted at the end, rows removed at the start, or a reset. It
@@ -240,6 +251,103 @@ by level and by stream as it places their first rows. They do not depend on
 any filter, they include the last record, and each answer states which view
 state it describes.
 
+## Looking from somewhere else
+
+The index sits beside the files. Whoever looks at them may be in another
+process or on another machine: a window on a desk, the logs on a device. What
+passes between the two is plain data, a question one way and an answer back.
+taildex defines that data and both ends of the exchange, and tests them
+against each other. It does not turn the data into bytes or carry it; that is
+the caller's, by whatever it already has.
+
+- A **responder** stands on a session. It holds one filtered view for each
+  asker and answers questions about it. It also drives: one call polls the
+  session and advances every view.
+- A **mirror** stands for one view at the other end. It says where the view
+  stands and gives rows, at once and without waiting. A row whose text it
+  does not hold comes back empty and is asked for; when the text arrives, the
+  mirror says which rows did.
+
+A mirror reports the same three numbers as any view and only changes at its
+ends, so whatever draws a view draws a mirror. Its generations are its own:
+it starts one when its filter is changed, which empties it at once, and when
+the view at the other end turns out to be of another generation.
+
+**There are two questions.** `Look` says who is asking, which filter they
+want, what generation they believe the view is at, which rows they want the
+text of, and whether they want the record of a row, the counts or the list of
+streams. `Leave` says the asker is going. A `Look` says everything that is
+wanted every time, so nothing depends on an earlier question having arrived,
+and the responder keeps nothing for an asker but its view.
+
+**What is looked at is what is asked for.** A mirror keeps the text of the
+rows read last, a thousand by default, and nothing of the rest, so it costs
+the same for a view of a hundred rows and of a hundred million. It asks for
+the rows that were read and are not held, a block of 64 at a time. While the
+end of the view is being read, it also asks for the rows at the end wherever
+the end is by then: whoever follows a growing view gets new rows together
+with the news that they exist, and sees no empty ones. The end is being read
+from the moment a read takes in the view's last row until a question is asked
+after reads that all stopped short of it, so a list that sits at the end and
+reads nothing, because nothing is new, is still reading the end. A mirror
+that holds the end it knows says so and is sent only what has come since, so
+a tick with nothing new carries no rows.
+
+**One question is on its way at a time.** The caller asks the mirror for its
+next question on every tick; while one is unanswered there is none. So a view
+is refreshed once a round trip at most, and a slow wire slows the looking
+down without queueing anything.
+
+**What a wire does wrong, and what comes of it.**
+
+| What happens | What comes of it |
+| --- | --- |
+| A question or its answer is lost | The mirror asks again after a number of ticks, or at once when the caller says the question failed. The new question repeats everything still wanted. |
+| A question arrives twice | The view is found under the asker's number and its filter is not applied again, so a view that was filling goes on filling. |
+| An older question arrives after a newer one | Its filter is older than the view's and is left alone. |
+| An answer arrives late, twice, or after a newer one | It says which asker, which filter and which generation it is of. Rows of the generation the mirror has are taken, and it may move the end forward. Only the answer to the question on its way can start another generation. |
+| The responder no longer has the view | The next question makes it again, with the filter the question carries. It has another generation, so the mirror starts over by itself. |
+| An asker goes without a word | Its view stays until whoever made the responder drops it. |
+
+**Who is asking.** An asker names itself with a number of its own choosing,
+and the responder keeps one view under it. A view is made under that number,
+so a question asked twice makes one view. Two askers must not choose the same
+number: a number drawn at random will do. Core has no source of randomness
+and picks none.
+
+**Views nobody looks at.** An asker can vanish without a word, and core reads
+no clock, so a responder cannot tell a vanished asker from a quiet one. It
+counts instead: for each view, how many drives have gone by since a question
+last arrived about it. Whoever made the responder knows how often it drives
+and how often an asker should be heard from, and drops the views that have
+been quiet too long. A view dropped while its asker lives is made again by
+the asker's next question.
+
+**Neither end trusts what comes off a wire.** A responder bounds what one
+question can make it do: the rows and the text in one answer, the words in a
+filter, the number of views. What is over the limit is refused or left for
+the next question. Each view is advanced with a budget of its own, so one
+that is searching a whole log for a word takes nothing from another. A mirror
+bounds what it keeps and leaves out what it did not ask for: rows outside the
+view, rows it neither read nor finds at the end, lists longer than it takes.
+A row larger than it keeps is kept as a row that says so.
+
+**Different versions.** Every question and answer carries the number of the
+protocol. A responder refuses a question of a protocol it does not speak and
+a mirror takes nothing from such an answer. There is one protocol so far, and
+no promise yet about how a later one will treat it.
+
+**In one process** a mirror is given the means to have a question answered at
+once. Then a row that is read and not held is fetched before the read
+returns, and nothing is ever empty. It is the same mirror, the same responder
+and the same questions, so what is tested for one is tested for the other.
+
+**What stays true of the text.** A row's text is read from its stream when
+the row is asked for. A stream that was cut short since the session last
+looked gives what is left of the line, until the next poll finds the stream
+changed and starts another generation. A mirror keeps the text it was given
+for as long as that generation lasts.
+
 ## What a line is
 
 In bytes; the index knows nothing about characters.
@@ -329,11 +437,20 @@ cut falls inside is not put back together.
 
 ## Settled
 
-- **Views can be remote.** The index sits beside the files, and whoever looks
-  at them may be another process or another machine, asking over a wire the
-  caller owns. So the Qt adapter talks to a view through an asynchronous seam
-  and takes rows that arrive later; a view inside the same process answers at
-  once through the same seam. Sources stay local and synchronous.
+- **Views can be remote, and the exchange is data.** The index sits beside
+  the files, and whoever looks at them may be another process or another
+  machine, asking over a wire the caller owns. Three shapes were weighed for
+  what the Qt adapter stands on: an interface whose every question takes a
+  completion, an interface that is asked without waiting and says "not here
+  yet", and questions and answers as plain data with both ends shipped. The
+  first makes a model emit signals from inside a read. The second leaves the
+  hard part, what to keep, what to ask for and what to make of a late answer,
+  to every caller. The third was taken; see
+  [Looking from somewhere else](#looking-from-somewhere-else). Sources stay
+  local and synchronous.
+- **A row whose text has not arrived is an empty row, not a missing one.** A
+  mirror's row count follows the view, so a scroll bar is right from the
+  first answer, and a row is refreshed when its text comes.
 - **No time is kept for a record.** The index is told every record's time at
   the one moment it is known, as the line is read, and hands it on to
   whoever merges; keeping it would cost twice the index for a log where every
@@ -422,6 +539,20 @@ first, the flood took 3.9 s instead of 3.7 (NVMe; a slower disk will show). What
 view holds is small beside the indexes: under a megabyte in every case above,
 and nothing to speak of when it lets everything through or nothing.
 
+Looking at a view through a mirror, with both ends in one process, over a
+day of the flood:
+
+| | |
+| --- | --- |
+| Until the mirror has the whole log | 1.2 s: 0.7 to read it and 0.4 to fill the view |
+| A tick with nothing new | 1.6 microseconds |
+| A screen of 40 rows at the end, which the tick brought | 1.1 microseconds |
+| A screen of 40 rows after a jump to anywhere | 62 microseconds: a question, one or two blocks of 64 rows read, an answer |
+| What the mirror holds | 160 KiB (230 for the steady log, whose lines are longer) |
+
+A view that lets everything through is the same path as one filtered by
+level: 0.4 s for the day, and 8 KiB held.
+
 Both the memory and the speed of a view depend on how many streams it has.
 A block of the view carries eight bytes for every stream, and the next row is
 found by looking at every stream. With every stream writing in step, so that
@@ -487,6 +618,41 @@ beginning of what it will be. A Qt list model of a filtered view of two
 streams runs under Qt's checker through the same kinds of change.
 The session's counts are checked against a recount from the rows at every
 step, and must be the same whatever views exist.
+
+A mirror is held against the view it mirrors across a wire that does
+everything a wire can do wrong. A script says what happens: lines are
+written, a stream is cut or replaced, the responder is driven with some
+budget, the filter is changed, rows are read, a question sets out, a question
+or an answer arrives (perhaps to arrive again), one is lost, the responder
+drops the view, a stranger asks the responder for anything at all. After
+every step the mirror must have changed only at its ends, and every row it
+gives must be a row a view of those streams had at that number. Once the wire
+is made to behave and all is quiet, the mirror must stand where a view with
+its filter stands and every row read through it must be that view's. A second
+script hands a mirror answers that were made up, well formed or not; there
+nothing can be said of their truth, so what is held is that it changes only
+at its ends, keeps no more than it said it would, gives nothing unsafe to
+use, and gives for a row only a text it was told for that row. Both scripts
+are run by a random number generator in the test suite and by libFuzzer in
+CI. The fuzzer's first nine seconds showed that the second script asked too
+much: that a row always read the same. A mirror that let a row go and is
+then told another text for it cannot know.
+
+A hundred bugs were planted in the responder and the mirror. Eighty-five
+were caught as the tests stood. Eleven showed a gap that now has a test (a
+mirror that had left still took answers; which block is asked for first; a
+record that does not hold its row; a list of streams from a late answer;
+where a mirror reads after starting over; rows asked for that nobody read;
+the fewest rows kept; one row lacking at the end; reads remembered past a
+question, or past a new filter; a read of no rows counted as a read). Four
+were in code that changed nothing, which was removed or written so that it
+does.
+
+Two things were found by neither the tests nor the planting. The benchmark
+showed a tick with nothing new costing 59 microseconds, because the rows at
+the end were sent again every time. And fourteen million random scripts, run
+by hand, found a mirror giving a record whose first rows had since gone from
+the view; the six hundred in the suite had not.
 
 Each built-in format is held to a table of lines and what they say. The lines
 were written by the loggers themselves (Python 3.10 `logging`, spdlog 1.9.2,

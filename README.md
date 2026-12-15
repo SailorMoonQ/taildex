@@ -11,10 +11,11 @@ text of the log in memory. Drawing the rows is yours.
 **Status: the engine is written; its interface is not settled and the Qt
 adapter does not exist.** Streams can be followed, merged by time, read by
 row, and filtered by level, by stream and by words, with counts by level and
-by stream. All of it is tested and measured. The session and its views are
-not installed yet, so there is nothing to link against beyond the `Source`
-types: their shape has still to meet the Qt adapter, which is the next piece
-of work. See
+by stream. A view can be looked at from another process or another machine:
+what passes between the two is plain data, and both ends are here. All of it
+is tested and measured. The session and its views are not installed yet, so
+there is nothing to link against beyond the `Source` types: their shape has
+still to meet the Qt adapter, which is the next piece of work. See
 [docs/design.md](docs/design.md) for what is planned and in what order.
 
 ## Why

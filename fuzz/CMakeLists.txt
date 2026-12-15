@@ -10,7 +10,7 @@ endif()
 
 # Each target is one source file that holds its input to a property; see the
 # comment at the top of each.
-foreach(target index format text)
+foreach(target index format text exchange mirror)
     add_executable(taildex-fuzz-${target}
         ${target}_fuzz.cpp)
 

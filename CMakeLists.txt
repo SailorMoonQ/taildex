@@ -32,6 +32,8 @@ add_library(taildex STATIC
     src/index/line_index.cpp
     src/index/line_table.cpp
     src/memory_source.cpp
+    src/session/mirror.cpp
+    src/session/responder.cpp
     src/session/session.cpp
     src/session/timeline.cpp
     src/session/view.cpp
