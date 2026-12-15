@@ -28,8 +28,35 @@ ApplicationWindow {
 
             TextField {
                 Layout.fillWidth: true
+                id: wordsField
+
                 placeholderText: "words that must all be in a record"
-                onTextEdited: logPage.words = text
+                // A filter is a pass over the whole log, so it is set when
+                // the typing pauses and not at every key.
+                onTextEdited: wordsPause.restart()
+
+                Timer {
+                    id: wordsPause
+
+                    interval: 300
+                    onTriggered: logPage.words = wordsField.text
+                }
+            }
+
+            TextField {
+                Layout.fillWidth: true
+                placeholderText: "a regular expression a record must match"
+                font.family: "monospace"
+                id: patternField
+
+                onTextEdited: patternPause.restart()
+
+                Timer {
+                    id: patternPause
+
+                    interval: 300
+                    onTriggered: logPage.pattern = patternField.text
+                }
             }
 
             ComboBox {

@@ -45,6 +45,7 @@
 #include <QUrl>
 
 #include "log_page.h"
+#include "regex_matcher.h"
 #include "taildex/file_source.h"
 #include "taildex/format.h"
 #include "taildex/qt/local_views.h"
@@ -102,6 +103,9 @@ int main(int argc, char** argv) {
             std::make_unique<taildex::FileSource>(path.toStdString()),
             std::move(options));
     }
+
+    // The page's pattern field is a matcher of the example's own.
+    session.AddMatcher("regex", logview::MakeRegexMatcher);
 
     taildex::Responder responder(session);
 

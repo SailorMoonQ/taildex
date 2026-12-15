@@ -63,6 +63,16 @@ LogPage::LogPage(taildex::Session& session, taildex::qt::ViewListModel& model, Q
     connect(&model_, &taildex::qt::ViewListModel::heard, this, &LogPage::RefreshStatus);
 }
 
+QString LogPage::pattern() const { return pattern_; }
+
+void LogPage::setPattern(const QString& pattern) {
+    if (pattern == pattern_) return;
+
+    pattern_ = pattern;
+    ApplyFilter();
+    emit patternChanged();
+}
+
 QString LogPage::words() const { return words_; }
 
 void LogPage::setWords(const QString& words) {
@@ -110,6 +120,10 @@ void LogPage::ApplyFilter() {
     filter.levels = taildex::LevelsFrom(static_cast<taildex::Level>(lowest_level_));
     for (const QString& word : words_.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
         filter.words.push_back(word.toStdString());
+    }
+    if (!pattern_.isEmpty()) {
+        filter.matcher = "regex";
+        filter.matcher_argument = pattern_.toStdString();
     }
 
     model_.SetFilter(std::move(filter));

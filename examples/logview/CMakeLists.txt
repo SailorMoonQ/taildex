@@ -9,7 +9,8 @@ add_executable(taildex-example-logview
     log_page.cpp
     log_page.h
     logview.qrc
-    main.cpp)
+    main.cpp
+    regex_matcher.h)
 
 set_target_properties(taildex-example-logview PROPERTIES
     AUTOMOC ON

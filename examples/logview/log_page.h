@@ -22,6 +22,7 @@ namespace logview {
 class LogPage final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString words READ words WRITE setWords NOTIFY wordsChanged)
+    Q_PROPERTY(QString pattern READ pattern WRITE setPattern NOTIFY patternChanged)
     Q_PROPERTY(int lowestLevel READ lowestLevel WRITE setLowestLevel NOTIFY lowestLevelChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(int rowsDrawn READ rowsDrawn NOTIFY rowsDrawnChanged)
@@ -32,6 +33,11 @@ class LogPage final : public QObject {
 
     [[nodiscard]] QString words() const;
     void setWords(const QString& words);
+
+    // A regular expression a record must match in one of its lines; the
+    // session's "regex" matcher. Empty is no such rule.
+    [[nodiscard]] QString pattern() const;
+    void setPattern(const QString& pattern);
 
     // A taildex::Level: records of it and of the levels above it are shown.
     // The lowest shows everything, lines of no level included.
@@ -51,6 +57,7 @@ class LogPage final : public QObject {
 
  signals:
     void wordsChanged();
+    void patternChanged();
     void lowestLevelChanged();
     void statusChanged();
     void rowsDrawnChanged();
@@ -62,6 +69,7 @@ class LogPage final : public QObject {
     taildex::Session& session_;
     taildex::qt::ViewListModel& model_;
     QString words_;
+    QString pattern_;
     int lowest_level_ = 0;
     QString status_;
     int rows_drawn_ = 0;
