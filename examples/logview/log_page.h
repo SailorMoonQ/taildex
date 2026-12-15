@@ -5,19 +5,19 @@
 // log_page.h - what the example's page needs besides the list model: the
 // filter its controls set, and a line of status to show.
 //
-// The model takes a taildex Filter, which QML cannot make. This object turns
-// what the page's controls hold, some words and a lowest level, into one. It
-// also keeps the numbers the status line shows, and counts the rows the list
-// has made items for, which is how the example shows that a view of millions
-// of rows draws a screenful.
+// The model takes a taildex::Filter, which QML cannot make. This object
+// turns what the page's controls hold, some words and a lowest level, into
+// one. It also keeps the numbers the status line shows, and counts the rows
+// the list has made items for, which is how the example shows that a view of
+// millions of rows draws a screenful.
 //
 #include <QObject>
 #include <QString>
 
-#include "session/session.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/session.h"
 
-namespace taildex::example {
+namespace logview {
 
 class LogPage final : public QObject {
     Q_OBJECT
@@ -28,12 +28,12 @@ class LogPage final : public QObject {
 
  public:
     // Both are borrowed and must outlive the page.
-    LogPage(session::Session& session, qt::ViewListModel& model, QObject* parent = nullptr);
+    LogPage(taildex::Session& session, taildex::qt::ViewListModel& model, QObject* parent = nullptr);
 
     [[nodiscard]] QString words() const;
     void setWords(const QString& words);
 
-    // A format::Level: records of it and of the levels above it are shown.
+    // A taildex::Level: records of it and of the levels above it are shown.
     // The lowest shows everything, lines of no level included.
     [[nodiscard]] int lowestLevel() const;
     void setLowestLevel(int level);
@@ -59,12 +59,12 @@ class LogPage final : public QObject {
     void ApplyFilter();
     void RefreshStatus();
 
-    session::Session& session_;
-    qt::ViewListModel& model_;
+    taildex::Session& session_;
+    taildex::qt::ViewListModel& model_;
     QString words_;
     int lowest_level_ = 0;
     QString status_;
     int rows_drawn_ = 0;
 };
 
-}  // namespace taildex::example
+}  // namespace logview

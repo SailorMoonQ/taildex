@@ -8,32 +8,36 @@ You give it a set of log files that are still being written. It answers
 "how many records are there at each level", and it does so without keeping the
 text of the log in memory. Drawing the rows is yours.
 
-**Status: the engine and the Qt adapter are written; their interface is not
-settled.** Streams can be followed, merged by time, read by row, and filtered
-by level, by stream and by words, with counts by level and by stream. A view
-can be looked at from another process or another machine: what passes between
-the two is plain data, and both ends are here. A Qt list model stands on
-that. All of it is tested and measured. The session, the exchange and the
-adapter are not installed yet, so there is nothing to link against beyond
-the `Source` types: settling their interface is the next piece of work. See
-[docs/design.md](docs/design.md) for what is planned and in what order.
+**Status: before 1.0.** Everything below is written, tested and measured, and
+the interface is installed. Until 1.0 a new minor version may change it.
+`taildex::Version()` in `<taildex/version.h>` says which version was linked
+in, and the CMake package carries the same number.
 
 ## Why
 
 A log viewer that holds every line it has read pays for the whole log in
 memory, and a process that prints in a tight loop makes that log arbitrarily
-large. Run `taildex-bench-naive` to see the cost on your machine: an hour of
-the built-in flood is 1.8 million short lines, and keeping each one as a
-`std::string` holds about 56 bytes a line, two and a half times the text
-itself.
+large. An hour of the flood taildex tests with is 1.8 million short lines,
+and keeping each one as a `std::string` holds about 56 bytes a line, two and
+a half times the text itself.
 
 taildex keeps an index instead: where each line starts, a byte of facts about
-it, and the positions that pass the current filter. The text stays on disk and
-is read a screen at a time. Measured on the same flood, knowing where the
-lines are, which begin a record and how severe each is takes 2.2 bytes a
-line, is built at 1.3 to 2.5 GiB a second, and finds a line in about 40
-nanoseconds. That is the part that exists; filter positions will add to it. `taildex-bench-index` prints the numbers
-for your machine, and [docs/design.md](docs/design.md#measured) has the table.
+it, and which rows pass each filter. The text stays on disk and is read a
+screen at a time. On one desktop, for a day of that flood (43.6 million
+lines, 924 MiB):
+
+| | |
+| --- | --- |
+| Memory for the index | 2.2 bytes a line, 90 MiB |
+| From opening the file to the last row on the screen | under 2 s |
+| A filter by level, over the whole day | 0.4 s |
+| A filter by a word, over the whole day | 3.7 s |
+| A screen of rows after a jump to anywhere | 62 microseconds |
+| Items a Qt Quick page makes | the rows that fit the window, 35 |
+
+The benchmarks that print these for your machine are built with the source
+tree (see [Working on taildex](#working-on-taildex)), and
+[docs/design.md](docs/design.md#measured) has the rest of the numbers.
 
 ## Who it is for
 
@@ -42,19 +46,428 @@ console, an operations tool, an IDE panel. It is a library, not an
 application. If you want a program to open a log file with, use one of the
 many good viewers that already exist.
 
-## Two layers
+## What is in it
 
-- **core**: C++17, standard library only, no threads of its own, no clock, no
-  output. You call it; it never calls you back from somewhere else.
-- **Qt adapter** (optional, `-DTAILDEX_BUILD_QT=ON`, QtCore 6.2 or newer): a
-  `QAbstractListModel` over a view, a second model of just the rows that are
-  on the screen, and the timer that drives views in the same process. It
-  starts no thread. Rows are all one height, and a page draws the window of
-  them that fits: a Qt Quick `ListView` given millions of rows places them
-  wrongly.
+- **core**: C++17, standard library only. Streams of lines merged by time,
+  records that keep their continuation lines, filters by level, by stream and
+  by words, counts by level and by stream. It starts no thread, reads no
+  clock and prints nothing: you call it, each call does a bounded piece of
+  work and returns.
+- **two ends for looking from somewhere else**: the files may be on one
+  machine and the screen on another. What passes between them is plain data,
+  and both ends are here.
+- **Qt adapter** (optional, QtCore 6.2 or newer): a `QAbstractListModel` over
+  a view, a second model of just the rows that are on the screen, and the
+  timer that keeps them up to date. No thread, no visual components: colours,
+  columns and every other pixel are yours.
 
-`examples/logview` is a log page made with the adapter, to read and copy
-from:
+Linux, amd64 and arm64. GCC 11 and Clang 14 are what CI uses.
+
+## Getting it
+
+taildex is built with CMake 3.22 or newer. Install it and find it; the
+`install` preset builds the library alone, in `build/install`:
+
+```sh
+cd taildex
+cmake --preset install -DTAILDEX_BUILD_QT=ON
+cmake --build --preset install
+cmake --install build/install --prefix /where/you/keep/libraries
+```
+
+```cmake
+find_package(taildex REQUIRED)                    # taildex::taildex
+find_package(taildex REQUIRED COMPONENTS qt)      # and taildex::qt
+```
+
+or add the source tree to your build, where only the library is built:
+
+```cmake
+set(TAILDEX_BUILD_QT ON)                          # when you want taildex::qt
+add_subdirectory(third_party/taildex)
+```
+
+Leave `TAILDEX_BUILD_QT` out and nothing of taildex needs Qt.
+
+## The words
+
+- A **stream** is one log file, or anything else bytes come from.
+- A **row** is one physical line. A view's size is its number of rows.
+- A **record** is a line a format recognises as the start of one, with the
+  lines under it that it does not: a stack trace, a message of several
+  lines. Those lines take their record's level. Filters and counts work on
+  records: a filter takes or leaves a record whole.
+- A **session** is some streams and one view of all their rows, in order of
+  time. A **view** with a filter shows some of them, in the same order.
+- A **level** is one of seven, with fixed numbers:
+  `kNone` 0 (the record names no level), `kTrace` 1, `kDebug` 2, `kInfo` 3,
+  `kWarn` 4, `kError` 5, `kFatal` 6 (which is also what a logger's
+  "critical" is).
+- A view only changes at its ends: rows are added at the end and never moved,
+  so a row number goes on meaning the same line. When that cannot hold (a
+  file was cut or replaced, the filter was changed) the view starts another
+  **generation**, empty, and fills again.
+
+## A log page with Qt Quick
+
+Five files make a window that shows log files of any length, follows them as
+they grow, scrolls anywhere in them at once, filters by level and says what
+it holds. They are [examples/page](examples/page), which builds as it
+stands:
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/where/you/keep/libraries
+cmake --build build
+build/log_page some.log another.log
+```
+
+`CMakeLists.txt`:
+
+<!-- from examples/page/CMakeLists.txt -->
+```cmake
+cmake_minimum_required(VERSION 3.22)
+
+project(taildex_page_example LANGUAGES CXX)
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Quick)
+find_package(taildex REQUIRED COMPONENTS qt)
+
+# page.h declares a QObject, so moc has to see it.
+set(CMAKE_AUTOMOC ON)
+
+add_executable(log_page
+    main.cpp
+    page.cpp
+    page.h)
+qt_add_resources(log_page "page" PREFIX "/" FILES Main.qml)
+target_link_libraries(log_page PRIVATE
+    taildex::qt
+    Qt6::Quick)
+```
+
+`main.cpp`:
+
+<!-- from examples/page/main.cpp -->
+```cpp
+#include <memory>
+
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QString>
+#include <QUrl>
+
+#include "page.h"
+
+#include <taildex/file_source.h>
+#include <taildex/format.h>
+#include <taildex/qt/local_views.h>
+#include <taildex/qt/row_window_model.h>
+#include <taildex/qt/view_list_model.h>
+#include <taildex/responder.h>
+#include <taildex/session.h>
+
+int main(int argc, char** argv) {
+    QGuiApplication application(argc, argv);
+
+    // The streams: one for each file, read as what a ROS 2 node prints. The
+    // other formats are in taildex/format.h.
+    taildex::Session session;
+    for (const QString& path : QGuiApplication::arguments().mid(1)) {
+        taildex::StreamOptions options;
+        options.format = taildex::RcutilsFormat();
+        session.AddStream(path.toStdString(), std::make_unique<taildex::FileSource>(path.toStdString()), options);
+    }
+
+    // A view of them as a list model, kept up to date by a timer on this
+    // thread: nothing here starts another.
+    taildex::Responder responder(session);
+    taildex::qt::LocalViews views(responder);
+    taildex::qt::ViewListModel* model = views.NewModel(&views);
+
+    // The rows of the view that are on the screen, which is what the page
+    // draws: a list of every row of a long log cannot be laid out.
+    taildex::qt::RowWindowModel rows(*model);
+
+    // What QML cannot do itself: the filter and the line of status.
+    Page page(*model);
+
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("logRows"), &rows);
+    engine.rootContext()->setContextProperty(QStringLiteral("page"), &page);
+    engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+    if (engine.rootObjects().isEmpty()) return 1;
+
+    views.Start();
+    return QGuiApplication::exec();
+}
+```
+
+`page.h`:
+
+<!-- from examples/page/page.h -->
+```cpp
+#include <QObject>
+#include <QString>
+
+#include <taildex/qt/view_list_model.h>
+
+class Page final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+
+ public:
+    // `model` is borrowed and must outlive the page.
+    explicit Page(taildex::qt::ViewListModel& model, QObject* parent = nullptr);
+
+    // Shows the records of this level and of the worse ones. The level is a
+    // taildex::Level as a number; 0 shows everything.
+    Q_INVOKABLE void showFrom(int lowestLevel);
+
+    [[nodiscard]] QString status() const;
+
+ signals:
+    void statusChanged();
+
+ private:
+    void RefreshStatus();
+
+    taildex::qt::ViewListModel& model_;
+    QString status_;
+};
+```
+
+`page.cpp`:
+
+<!-- from examples/page/page.cpp -->
+```cpp
+#include "page.h"
+
+#include <optional>
+#include <vector>
+
+#include <taildex/format.h>
+#include <taildex/rows.h>
+#include <taildex/source.h>
+
+Page::Page(taildex::qt::ViewListModel& model, QObject* parent) : QObject(parent), model_(model) {
+    // The model says heard() each time it is brought up to date.
+    connect(&model_, &taildex::qt::ViewListModel::heard, this, &Page::RefreshStatus);
+}
+
+void Page::showFrom(int lowestLevel) {
+    if (lowestLevel < 0 || lowestLevel >= static_cast<int>(taildex::kLevelCount)) return;
+
+    // A filter takes or leaves a record whole, the lines under its first
+    // included. The model empties and fills again with what passes.
+    taildex::Filter filter;
+    filter.levels = taildex::LevelsFrom(static_cast<taildex::Level>(lowestLevel));
+    model_.SetFilter(filter);
+}
+
+QString Page::status() const { return status_; }
+
+void Page::RefreshStatus() {
+    // caughtUp: everything the files held at the last tick is in the view.
+    QString status = QStringLiteral("%1 rows").arg(model_.viewRowCount());
+    if (!model_.caughtUp()) status += QStringLiteral(", reading");
+
+    // The counts are of every record that was read, whatever the filter
+    // shows, as the model last heard them: nothing until it has, and reading
+    // them is what asks for them again.
+    if (const std::optional<taildex::Counts> counts = model_.CountsSoFar()) {
+        status += QStringLiteral("   %1 errors, %2 warnings")
+                      .arg(counts->by_level[taildex::LevelIndex(taildex::Level::kError)])
+                      .arg(counts->by_level[taildex::LevelIndex(taildex::Level::kWarn)]);
+    }
+
+    // A file that cannot be read never catches up, and says why.
+    const std::optional<std::vector<taildex::StreamState>> streams = model_.Streams();
+    for (const taildex::StreamState& stream : streams.value_or(std::vector<taildex::StreamState>{})) {
+        if (stream.condition != taildex::SourceCondition::kUnreadable) continue;
+
+        status += QStringLiteral("   cannot read %1: %2")
+                      .arg(QString::fromStdString(stream.name), QString::fromStdString(stream.error));
+    }
+
+    if (status == status_) return;
+
+    status_ = status;
+    emit statusChanged();
+}
+```
+
+`Main.qml`:
+
+<!-- from examples/page/Main.qml -->
+```qml
+import QtQuick
+import QtQuick.Controls
+
+ApplicationWindow {
+    width: 1000
+    height: 600
+    visible: true
+    title: "log"
+
+    header: ToolBar {
+        CheckBox {
+            text: "warnings and worse only"
+            // taildex::Level: 4 is a warning, 0 lets everything through.
+            onToggled: page.showFrom(checked ? 4 : 0)
+        }
+    }
+
+    footer: Label {
+        padding: 6
+        text: page.status
+    }
+
+    Item {
+        id: list
+
+        // Every row is this high, so which row is at the top is arithmetic.
+        readonly property int rowHeight: 18
+        // The last row a window can begin at.
+        readonly property int lastFirstRow: Math.max(0, logRows.sourceRows - logRows.windowRows)
+
+        anchors.fill: parent
+        clip: true
+
+        // As many rows as fit.
+        Binding {
+            target: logRows
+            property: "windowRows"
+            value: Math.floor(list.height / list.rowHeight)
+        }
+
+        Column {
+            anchors.left: parent.left
+            anchors.right: scroll.left
+
+            Repeater {
+                model: logRows
+
+                delegate: Item {
+                    id: row
+
+                    required property var text
+                    required property var level
+
+                    width: parent.width
+                    height: list.rowHeight
+
+                    Text {
+                        // Held by its baseline, so that a row drawn in
+                        // another font sits on the same line as the rest.
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 8
+                        anchors.baseline: parent.top
+                        anchors.baselineOffset: 13
+                        // One line: never wrapped, cut at the right edge.
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        font.family: "monospace"
+                        font.pixelSize: 13
+                        // A row whose text has not arrived has no roles yet.
+                        text: row.text === undefined ? "" : row.text
+                        // taildex::Level: 4 is a warning, 5 and 6 are worse.
+                        color: row.level >= 5 ? "#b3261e" : row.level === 4 ? "#8a5a00" : "#1c1b1f"
+                    }
+                }
+            }
+        }
+
+        ScrollBar {
+            id: scroll
+
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            orientation: Qt.Vertical
+            policy: ScrollBar.AlwaysOn
+            minimumSize: 0.04
+            size: logRows.sourceRows > 0 ? Math.min(1, logRows.windowRows / logRows.sourceRows) : 1
+
+            // The bar goes over rows, not pixels: where it is says which row
+            // is at the top.
+            onPositionChanged: {
+                if (pressed)
+                    logRows.firstRow = Math.round(position / Math.max(1e-9, 1 - size) * list.lastFirstRow);
+            }
+
+            Binding {
+                target: scroll
+                property: "position"
+                value: list.lastFirstRow > 0 ? logRows.firstRow / list.lastFirstRow * (1 - scroll.size) : 0
+                when: !scroll.pressed
+            }
+        }
+
+        // Three rows a notch of the wheel.
+        WheelHandler {
+            onWheel: event => logRows.scrollBy(-Math.round(event.angleDelta.y / 40))
+        }
+    }
+}
+```
+
+What to know when you make it yours:
+
+- **The format has to be the one your logger writes.** `RcutilsFormat()` is
+  one of four that are built in; see [Formats](#formats), where there is
+  also one written from scratch. A format that does not fit the file is not
+  an error: every line is then a record by itself with no level and no time,
+  so nothing is coloured, a level filter shows nothing, and files are not
+  merged by time. `Counts::by_level` with everything under `kNone` is the
+  sign.
+- **Rows are one height, and the page draws a window of them.** A Qt Quick
+  `ListView` given every row of a long log places rows wrongly: with rows 18
+  pixels high it is exact up to about 1.8 million rows and not beyond
+  (measured with Qt 6.2; the table is in
+  [docs/design.md](docs/design.md#a-view-as-a-qt-list-model)). So the page
+  shows a `RowWindowModel`, which holds only the rows on the screen. Its
+  properties are the scrolling: `sourceRows` (how many rows the view has),
+  `windowRows` (how many fit, which the page sets), `firstRow` (the row at
+  the top), `followsEnd` (stay at the end as rows arrive; moving away from
+  the end clears it), and `scrollBy(rows)`. It scrolls by whole rows.
+- **What a row says.** In a delegate: `text`, `level` (a level's number; a
+  line under a record's first has its record's), `name`, `time`
+  (nanoseconds since the epoch, or undefined), `messageStart` (where in
+  `text` the message begins), `startsRecord` (false for a line that carries
+  a record on), `stream`, `line`, `cut`, `error`, and `here` (false while a
+  row's text is on its way, which only happens when the view is in another
+  process).
+- **There are two models, and each has its part.** The `ViewListModel` is
+  the view: the filter (`SetFilter()`), the counts (`CountsSoFar()`), the
+  state of each stream (`Streams()`), the rows of the record a row belongs
+  to (`RecordOf()`, for a page that selects or copies whole records), and
+  `viewRowCount`. The `RowWindowModel` is what the page draws.
+- **After `SetFilter()`** the model is empty until the next tick and then
+  holds what passes. The window is at the end of it when it follows the end,
+  and at its first row when it does not.
+- **Counts and streams are as the model last heard them.** They are an empty
+  `std::optional` until it has, reading them is what asks for them again,
+  and `heard()` says when to read again. They are of every record that was
+  read, whatever the filter shows, and can be a tick behind the rows:
+  `Counts::end_row` says how far they go.
+- **When it has all been read.** `caughtUp` on the model is true when
+  everything the files held at the last tick is in the view. A file that
+  cannot be read never catches up, so a program that waits for the reading
+  to be over asks `LocalViews::HasNothingToDo()` when `LocalViews::ticked()`
+  is sent, and looks at `Streams()` for the reason.
+- **A last line with no newline yet is not a row.** It becomes one when its
+  newline is written.
+- **Lifetimes.** The session outlives the responder, the responder outlives
+  the `LocalViews` and the models, and all of them live on one thread.
+- **Pausing.** `LocalViews::SetTicking(taildex::qt::Ticking::kPaused)` stops
+  the timer while the page is hidden; nothing is read meanwhile, and the
+  first tick after `kRunning` brings the page up to date in one step.
+
+[examples/logview](examples/logview) is a fuller page, with a field for
+words, a choice of lowest level and keys to move by; it is built in the
+source tree:
 
 ```sh
 cmake -S . -B build/example -DCMAKE_BUILD_TYPE=Release -DTAILDEX_BUILD_EXAMPLES=ON
@@ -62,12 +475,247 @@ cmake --build build/example
 build/example/examples/logview/taildex-example-logview some.log another.log
 ```
 
-It needs Qt Quick 6.2 or newer.
+## Without Qt
 
-## Building
+The same engine from a program with no Qt in it: the last rows of some
+files, merged by time, whose record holds every word given. From
+[examples/core](examples/core).
 
-Needs CMake 3.22 or newer and a C++17 compiler (GCC 11 and Clang 14 are what
-CI uses), on Linux.
+`CMakeLists.txt`:
+
+<!-- from examples/core/CMakeLists.txt -->
+```cmake
+cmake_minimum_required(VERSION 3.22)
+
+project(taildex_core_examples LANGUAGES CXX)
+
+find_package(taildex REQUIRED)
+
+add_executable(tail tail.cpp)
+target_link_libraries(tail PRIVATE taildex::taildex)
+```
+
+`tail.cpp`:
+
+<!-- from examples/core/tail.cpp -->
+```cpp
+#include <algorithm>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <string>
+
+#include <taildex/file_source.h>
+#include <taildex/format.h>
+#include <taildex/rows.h>
+#include <taildex/session.h>
+#include <taildex/view.h>
+
+int main(int argc, char** argv) {
+    // A session is the streams: here one for each file, read as what a ROS 2
+    // node prints. The other formats are in taildex/format.h.
+    taildex::Session session;
+    taildex::Filter filter;
+    bool is_word = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--") {
+            is_word = true;
+        } else if (is_word) {
+            filter.words.push_back(argument);
+        } else {
+            taildex::StreamOptions options;
+            options.format = taildex::RcutilsFormat();
+            session.AddStream(argument, std::make_unique<taildex::FileSource>(argument), options);
+        }
+    }
+
+    // A view is the rows a filter chooses, in the session's order.
+    taildex::View view(session, filter);
+
+    // Nothing here runs by itself. Poll() reads what is new in the files and
+    // Advance() looks at what was read, each up to a budget, and returns: a
+    // program with other things to do calls them from its own loop.
+    while (!session.HasNothingToRead() || !view.HasLookedAtAll()) {
+        session.Poll(1024 * 1024);
+        view.Advance(1024 * 1024);
+    }
+
+    // Rows are read by number, a screenful at a time: the text is on disk and
+    // nowhere else.
+    const taildex::ViewState state = view.State();
+    const std::uint64_t row_count = state.end_row - state.first_row;
+    const std::uint64_t first_row = state.end_row - std::min<std::uint64_t>(row_count, 10);
+    for (const taildex::Row& row : view.ReadRows(state.generation, first_row, 10).rows) {
+        std::cout << row.text << '\n';
+    }
+
+    // The counts are of every record in the session, whatever the view shows.
+    const taildex::Counts counts = session.CountsSoFar();
+    std::cout << row_count << " of " << counts.end_row << " rows; "
+              << counts.by_level[taildex::LevelIndex(taildex::Level::kError)] << " records at error, "
+              << counts.by_level[taildex::LevelIndex(taildex::Level::kWarn)] << " at warning\n";
+
+    // A file that is not there is an empty stream; one that cannot be read
+    // says why.
+    for (const taildex::StreamState& stream : session.Streams()) {
+        if (stream.condition != taildex::SourceCondition::kUnreadable) continue;
+
+        std::cerr << stream.name << ": " << stream.error << '\n';
+        return 1;
+    }
+
+    return 0;
+}
+```
+
+More of what a session and a view answer, all by row number:
+
+- `RecordOf(generation, row)` gives the first row and the number of rows of
+  the record a row is in, on a session and on a view alike.
+- `Row` carries what the model's roles do: `text`, `level`, `starts_record`,
+  `time_nanos`, `name`, `message_offset`, `stream`, `line`, `cut`, `error`.
+- Streams are merged a record at a time: the earlier time first, and of two
+  with the same time the one whose stream was added first. A record that
+  gave no time goes with the record before it in its stream. Once the files
+  are read up and still growing, a line that turns up late goes at the end:
+  a view only changes at its ends.
+
+A session and everything that stands on it are used from one thread at a
+time. Nothing in core locks, and nothing in it needs another thread: it never
+waits.
+
+## From another process or machine
+
+The index belongs beside the files. When the screen is somewhere else, the
+far side runs a `Responder` and the near side a `ViewMirror` for each view it
+shows. A mirror answers at once from what it holds and asks for what it
+lacks; what it asks and what it is told are two plain structs,
+`taildex::Question` and `taildex::Answer`
+([taildex/exchange.h](include/taildex/exchange.h)). Turning those into bytes
+and carrying them is yours, by whatever you already have. Questions may be
+lost, repeated or arrive out of order, either end may be restarted, and
+neither end trusts what comes off the wire.
+
+The loop at each end, from [examples/core/two_ends.cpp](examples/core/two_ends.cpp),
+where both ends are in one program and two queues stand for the wire:
+
+<!-- from examples/core/two_ends.cpp -->
+```cpp
+    while (!is_all_here) {
+        // Near, on its tick: read what the screen shows. A mirror never
+        // waits, so a row whose text it does not hold comes back empty, and
+        // reading it is what asks for it.
+        const taildex::ViewState state = mirror.State();
+        const std::uint64_t row_count = state.end_row - state.first_row;
+        const std::uint64_t first_row = state.end_row - std::min<std::uint64_t>(row_count, rows_on_screen);
+        screen = mirror.Rows(state.generation, first_row, rows_on_screen);
+        if (const std::optional<taildex::Question> question = mirror.TakeQuestion()) {
+            to_the_far_side.push_back(*question);
+        }
+
+        // Far, on its tick: read what is new and bring every view up to
+        // date, answer what was asked, and drop the views of askers that
+        // went away without a word.
+        responder.Drive({1024 * 1024, 1024 * 1024});
+        for (; !to_the_far_side.empty(); to_the_far_side.pop_front()) {
+            to_the_near_side.push_back(responder.Reply(to_the_far_side.front()));
+        }
+        for (const taildex::ViewHeld& held : responder.Views()) {
+            if (held.drives_since_asked > 600) responder.Drop(held.asker);
+        }
+
+        // Near, when an answer comes.
+        for (; !to_the_near_side.empty(); to_the_near_side.pop_front()) {
+            mirror.Accept(to_the_near_side.front());
+        }
+
+        // Done once the far side has read the file and no row on the screen
+        // is still on its way.
+        is_all_here = state.caught_up;
+        for (const std::optional<taildex::Row>& row : screen.rows) {
+            if (!row) is_all_here = false;
+        }
+    }
+
+    for (const std::optional<taildex::Row>& row : screen.rows) std::cout << row->text << '\n';
+```
+
+In Qt the near side is a `ViewListModel` made with its own name instead of by
+`LocalViews`; it has the same `TakeQuestion()` and `Accept()`, and the page
+on top of it does not change.
+
+## Formats
+
+A format says of one line whether it begins a record, and when, how severe,
+from whom, saying what. Four are built in
+([taildex/format.h](include/taildex/format.h)):
+
+| | A line it reads |
+| --- | --- |
+| `RcutilsFormat()` | `[INFO] [1700000000.123456789] [planner]: message` |
+| `PythonLoggingFormat(utc_offset)` | `2023-11-14 22:13:20,123 - planner - INFO - message` |
+| `IsoLevelNameFormat(utc_offset)` | `2023-11-14T22:13:20.123+00:00 INFO planner message` |
+| `SpdlogFormat(utc_offset)` | `[2023-11-14 22:13:20.123] [planner] [info] message` |
+
+`utc_offset` is a `std::chrono::seconds`: how far ahead of UTC the clock that
+wrote the log was, for timestamps that name no zone. `FirstOf()` tries
+several formats in order, for a file more than one logger writes to.
+
+Nothing is guessed. A line a format does not recognise is not split into
+fields: it carries on the record above it, or is a record by itself when
+there is none. A line that names no level has none, and a word like "error"
+in a message is not a level.
+
+A format for another logger is a class with one function. This one reads
+lines like `2023-11-14T22:13:20.5Z W the camera is slow`, from
+[examples/core/own_format.cpp](examples/core/own_format.cpp):
+
+<!-- from examples/core/own_format.cpp -->
+```cpp
+class LetterFormat final : public taildex::Format {
+ public:
+    taildex::ParsedLine Parse(std::string_view line) const override {
+        // What is returned for a line that is not the start of a record: all
+        // of it is message. Nothing is guessed.
+        taildex::ParsedLine parsed;
+        parsed.message = line;
+
+        // The time: as written when it names its zone, and UTC when not.
+        const std::optional<taildex::ParsedTime> time = taildex::ParseCalendarTime(line, std::chrono::seconds(0));
+        if (!time) return parsed;
+
+        // Then " W ": a space, the letter, a space.
+        const std::string_view rest = line.substr(time->length);
+        if (rest.size() < 3 || rest[0] != ' ' || rest[2] != ' ') return parsed;
+
+        const taildex::Level level = LevelOf(rest[1]);
+        if (level == taildex::Level::kNone) return parsed;
+
+        parsed.starts_record = true;
+        parsed.time_nanos = time->nanos;
+        parsed.level = level;
+        parsed.message = rest.substr(3);
+        return parsed;
+    }
+};
+```
+
+It is given to a stream with `options.format = std::make_shared<LetterFormat>();`.
+
+## Limits
+
+- Rows are physical lines, all drawn at one height. Nothing wraps.
+- Words in a filter are matched as written, ignoring the case of ASCII
+  letters. There are no regular expressions.
+- What a session holds grows with the number of lines it has read, 2.2 bytes
+  a line, and is given back when the session is destroyed: make one when
+  somebody starts to look and drop it when they stop.
+- A view merges tens of streams well, not hundreds.
+- Compressed files, a persistent index and collapsing repeated lines are not
+  there.
+
+## Working on taildex
 
 ```sh
 cmake --preset ci
@@ -75,25 +723,20 @@ cmake --build --preset ci
 ctest --preset ci
 ```
 
-`--preset dev` is a Debug build with AddressSanitizer and UBSan.
+`--preset dev` is a Debug build with AddressSanitizer and UBSan. Tests, tools
+and benchmarks are built only when taildex is the top-level project.
+[AGENTS.md](AGENTS.md) has the rules of the repository and
+[docs/design.md](docs/design.md) the design and what was measured.
 
-To use it from another CMake project, either install it and
-`find_package(taildex)`, or add this directory with `add_subdirectory()`.
-Both give you the `taildex::taildex` target. Tests, tools and benchmarks are
-only built when taildex is the top-level project.
-
-## Synthetic logs
-
-No recorded log is checked in. `taildex-loggen` writes one from a seed, and
-the same options give the same bytes on every machine:
+`build/ci/bench/taildex-bench-index` and `taildex-bench-naive` print the
+numbers above for your machine. No recorded log is checked in:
+`taildex-loggen` writes one from a seed, and the same options give the same
+bytes on every machine:
 
 ```sh
 build/ci/tools/loggen/taildex-loggen --shape flood --seconds 3600 > flood.log
 build/ci/tools/loggen/taildex-loggen --format spdlog --seconds 10
 ```
-
-`--help` lists the shapes and the four line formats (rcutils, Python
-`logging`, ISO timestamp with level and name, spdlog).
 
 ## License
 

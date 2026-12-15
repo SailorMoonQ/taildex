@@ -18,20 +18,20 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/session.h"
 #include "support/index_script.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/session.h"
 #include "taildex/source.h"
 
 using taildex::MemorySource;
-using taildex::format::Format;
-using taildex::format::ParsedLine;
-using taildex::session::Row;
-using taildex::session::Session;
-using taildex::session::StreamId;
-using taildex::session::StreamOptions;
-using taildex::session::ViewState;
+using taildex::Format;
+using taildex::ParsedLine;
+using taildex::Row;
+using taildex::Session;
+using taildex::StreamId;
+using taildex::StreamOptions;
+using taildex::ViewState;
 
 namespace {
 
@@ -342,12 +342,12 @@ TEST_CASE("streams whose times run together are read in step, within the budget"
     // Much less than any of the streams.
     const std::size_t budget = 400 * 1024;
     streams.session.Poll(budget);
-    const std::vector<taildex::session::StreamState> states = streams.session.Streams();
+    const std::vector<taildex::StreamState> states = streams.session.Streams();
 
     // No stream is read more than a slice ahead of what the view could take,
     // so none is left unread and none is read alone.
     std::uint64_t lines_read = 0;
-    for (const taildex::session::StreamState& state : states) {
+    for (const taildex::StreamState& state : states) {
         CHECK(state.line_count > 1000);
         CHECK_FALSE(state.caught_up);
         lines_read += state.line_count;
@@ -368,7 +368,7 @@ TEST_CASE("what is read ahead of the view stays small however far apart the stre
     streams.Add(late);
 
     streams.session.Poll(600 * 1024);
-    const std::vector<taildex::session::StreamState> states = streams.session.Streams();
+    const std::vector<taildex::StreamState> states = streams.session.Streams();
 
     // At most the slice that showed the second stream had nothing earlier.
     CHECK(states[0].line_count > 15'000);

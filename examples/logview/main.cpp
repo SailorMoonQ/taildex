@@ -44,28 +44,28 @@
 #include <QTimer>
 #include <QUrl>
 
-#include "format/format.h"
 #include "log_page.h"
-#include "session/responder.h"
-#include "session/session.h"
 #include "taildex/file_source.h"
+#include "taildex/format.h"
 #include "taildex/qt/local_views.h"
 #include "taildex/qt/row_window_model.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
 
 namespace {
 
 // Any of the formats taildex knows: the first that takes a line for the
 // start of a record reads it. Timestamps that name no zone are read as UTC.
-std::shared_ptr<const taildex::format::Format> AnyKnownFormat() {
+std::shared_ptr<const taildex::Format> AnyKnownFormat() {
     using std::chrono::seconds;
 
-    std::vector<std::unique_ptr<taildex::format::Format>> formats;
-    formats.push_back(taildex::format::RcutilsFormat());
-    formats.push_back(taildex::format::PythonLoggingFormat(seconds(0)));
-    formats.push_back(taildex::format::SpdlogFormat(seconds(0)));
-    formats.push_back(taildex::format::IsoLevelNameFormat(seconds(0)));
-    return taildex::format::FirstOf(std::move(formats));
+    std::vector<std::unique_ptr<taildex::Format>> formats;
+    formats.push_back(taildex::RcutilsFormat());
+    formats.push_back(taildex::PythonLoggingFormat(seconds(0)));
+    formats.push_back(taildex::SpdlogFormat(seconds(0)));
+    formats.push_back(taildex::IsoLevelNameFormat(seconds(0)));
+    return taildex::FirstOf(std::move(formats));
 }
 
 }  // namespace
@@ -93,9 +93,9 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    taildex::session::Session session;
+    taildex::Session session;
     for (const QString& path : arguments.positionalArguments()) {
-        taildex::session::StreamOptions options;
+        taildex::StreamOptions options;
         options.format = AnyKnownFormat();
         session.AddStream(
             QFileInfo(path).fileName().toStdString(),
@@ -103,11 +103,11 @@ int main(int argc, char** argv) {
             std::move(options));
     }
 
-    taildex::session::Responder responder(session);
+    taildex::Responder responder(session);
     taildex::qt::LocalViews views(responder);
     taildex::qt::ViewListModel* model = views.NewModel(&views);
     taildex::qt::RowWindowModel rows(*model);
-    taildex::example::LogPage page(session, *model);
+    logview::LogPage page(session, *model);
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("logRows"), &rows);

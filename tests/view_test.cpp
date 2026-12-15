@@ -20,23 +20,23 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 using taildex::MemorySource;
-using taildex::format::Format;
-using taildex::format::Level;
-using taildex::format::ParsedLine;
-using taildex::session::Filter;
-using taildex::session::Row;
-using taildex::session::RowsRead;
-using taildex::session::Session;
-using taildex::session::StreamId;
-using taildex::session::StreamOptions;
-using taildex::session::View;
-using taildex::session::ViewState;
+using taildex::Format;
+using taildex::Level;
+using taildex::ParsedLine;
+using taildex::Filter;
+using taildex::Row;
+using taildex::RowsRead;
+using taildex::Session;
+using taildex::StreamId;
+using taildex::StreamOptions;
+using taildex::View;
+using taildex::ViewState;
 
 namespace {
 
@@ -78,7 +78,7 @@ struct Streams {
 Filter OnlyLevels(std::initializer_list<Level> levels) {
     Filter filter;
     filter.levels.fill(false);
-    for (const Level level : levels) filter.levels[static_cast<std::size_t>(level)] = true;
+    for (const Level level : levels) filter.levels[LevelIndex(level)] = true;
 
     return filter;
 }
@@ -123,7 +123,7 @@ Rows Filtered(Session& session, const Filter& filter) {
         std::size_t end = begin + 1;
         while (end < rows.size() && !rows[end].starts_record && rows[end].stream == rows[begin].stream) ++end;
 
-        bool passes = filter.levels[static_cast<std::size_t>(rows[begin].level)];
+        bool passes = filter.levels[LevelIndex(rows[begin].level)];
         for (const StreamId left_out : filter.streams_left_out) {
             if (left_out == rows[begin].stream) passes = false;
         }
@@ -213,6 +213,26 @@ TEST_CASE("a record of no level is let through only when no level is") {
 
     CHECK(RowsOf(no_level) == Rows{"0:raw one"});
     CHECK(RowsOf(info) == Rows{"0:t1 I a"});
+}
+
+TEST_CASE("the levels from one on are that level and the worse ones, and no level is below them all") {
+    const std::array<bool, taildex::kLevelCount> from_warn = taildex::LevelsFrom(Level::kWarn);
+    const std::array<bool, taildex::kLevelCount> from_none = taildex::LevelsFrom(Level::kNone);
+
+    CHECK(from_warn == std::array<bool, taildex::kLevelCount>{false, false, false, false, true, true, true});
+    CHECK(from_none == Filter{}.levels);
+}
+
+TEST_CASE("a filter of the levels from one on shows its records and the worse ones") {
+    Streams streams;
+    streams.Add("raw one\nt1 I a\nt2 W b\n  under b\nt3 E c\n");
+    Filter filter;
+    filter.levels = taildex::LevelsFrom(Level::kWarn);
+    View view(streams.session, filter);
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t2 W b", "0:  under b", "0:t3 E c"});
 }
 
 TEST_CASE("a stream left out has no rows in the view, and a stream added later has") {
@@ -520,7 +540,7 @@ TEST_CASE("another filter is another generation, filled from the front") {
 }
 
 TEST_CASE("the session's view and every view on it have generations of their own, through everything") {
-    taildex::session::SessionOptions options;
+    taildex::SessionOptions options;
     options.first_generation = 500;
     Session session(options);
     StreamOptions stream_options;
@@ -564,7 +584,7 @@ TEST_CASE("a session that takes another's place, views and all, shares no genera
     }
 
     // Whoever made the first makes the next above where it ended.
-    taildex::session::SessionOptions options;
+    taildex::SessionOptions options;
     options.first_generation = first_ended_at + 1;
     Session second(options);
     second.AddStream("stream", std::make_unique<MemorySource>("t1 I a\n"), StreamOptions{});
@@ -581,7 +601,7 @@ TEST_CASE("a session that takes another's place, views and all, shares no genera
 TEST_CASE("the counts of a session are the same whatever views stand on it") {
     Streams streams;
     streams.Add("t1 I a\n  under a\nt2 E b\nt3 E c\n");
-    const auto errors = static_cast<std::size_t>(Level::kError);
+    const auto errors = LevelIndex(Level::kError);
     streams.session.Poll(kNoBudget);
     const std::uint64_t before_any_view = streams.session.CountsSoFar().by_level[errors];
 
@@ -594,7 +614,7 @@ TEST_CASE("the counts of a session are the same whatever views stand on it") {
 
     CHECK(before_any_view == 2);
     CHECK(streams.session.CountsSoFar().by_level[errors] == 2);
-    CHECK(streams.session.CountsSoFar().by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+    CHECK(streams.session.CountsSoFar().by_level[LevelIndex(Level::kInfo)] == 1);
 }
 
 TEST_CASE("when the session starts over, a view is stale until it is advanced, and then starts over too") {

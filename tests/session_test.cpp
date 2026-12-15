@@ -13,22 +13,23 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/session.h"
+#include "index/line_index.h"
 #include "synth/synthetic_log.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/session.h"
 #include "taildex/source.h"
 
 using taildex::MemorySource;
 using taildex::SourceCondition;
-using taildex::format::Level;
-using taildex::session::RecordRows;
-using taildex::session::Row;
-using taildex::session::RowsRead;
-using taildex::session::Session;
-using taildex::session::StreamOptions;
-using taildex::session::StreamState;
-using taildex::session::ViewState;
+using taildex::Level;
+using taildex::RecordRows;
+using taildex::Row;
+using taildex::RowsRead;
+using taildex::Session;
+using taildex::StreamOptions;
+using taildex::StreamState;
+using taildex::ViewState;
 
 namespace {
 
@@ -46,7 +47,7 @@ const std::string kPythonLog =
 
 StreamOptions PythonOptions() {
     StreamOptions options;
-    options.format = taildex::format::PythonLoggingFormat(0s);
+    options.format = taildex::PythonLoggingFormat(0s);
     return options;
 }
 
@@ -260,7 +261,7 @@ TEST_CASE("somebody who looked at one session is not taken in by the next, when 
     // A session is dropped when nobody looks, and made again when somebody
     // does. Whoever kept looking across that has row numbers of the first in
     // hand, and the second may hold the same streams in another order.
-    taildex::session::SessionOptions later;
+    taildex::SessionOptions later;
     later.first_generation = 1000;
     Session first;
     Session second(later);
@@ -278,7 +279,7 @@ TEST_CASE("somebody who looked at one session is not taken in by the next, when 
 }
 
 TEST_CASE("a session's generations go on from where it was told to start") {
-    taildex::session::SessionOptions options;
+    taildex::SessionOptions options;
     options.first_generation = 41;
     Session session(options);
     auto owned = std::make_unique<MemorySource>("one\n");
@@ -390,15 +391,15 @@ TEST_CASE("a session counts the records in its view, by level and by stream") {
         PythonOptions());
 
     const ViewState state = session.Poll(kNoBudget);
-    const taildex::session::Counts counts = session.CountsSoFar();
+    const taildex::Counts counts = session.CountsSoFar();
 
     // Seven rows, five records: the lines under a record are not records.
     CHECK(counts.generation == state.generation);
     CHECK(counts.end_row == 7);
-    CHECK(counts.by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
-    CHECK(counts.by_level[static_cast<std::size_t>(Level::kError)] == 2);
-    CHECK(counts.by_level[static_cast<std::size_t>(Level::kWarn)] == 1);
-    CHECK(counts.by_level[static_cast<std::size_t>(Level::kNone)] == 1);
+    CHECK(counts.by_level[LevelIndex(Level::kInfo)] == 1);
+    CHECK(counts.by_level[LevelIndex(Level::kError)] == 2);
+    CHECK(counts.by_level[LevelIndex(Level::kWarn)] == 1);
+    CHECK(counts.by_level[LevelIndex(Level::kNone)] == 1);
     CHECK(counts.by_stream == std::vector<std::uint64_t>{3, 2});
 }
 
@@ -407,7 +408,7 @@ TEST_CASE("a record is counted when its first line is a row, the last one too") 
 
     one.session.Poll(kNoBudget);
 
-    CHECK(one.session.CountsSoFar().by_level[static_cast<std::size_t>(Level::kError)] == 1);
+    CHECK(one.session.CountsSoFar().by_level[LevelIndex(Level::kError)] == 1);
 }
 
 TEST_CASE("lines read after their record was placed are not counted as another record") {
@@ -425,10 +426,10 @@ TEST_CASE("lines read after their record was placed are not counted as another r
     // The rest of the first record, read after the other stream's row.
     first_source->Append("  under one\n");
     const ViewState state = session.Poll(kNoBudget);
-    const taildex::session::Counts counts = session.CountsSoFar();
+    const taildex::Counts counts = session.CountsSoFar();
 
     CHECK(state.end_row == 3);
-    CHECK(counts.by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+    CHECK(counts.by_level[LevelIndex(Level::kInfo)] == 1);
     CHECK(counts.by_stream == std::vector<std::uint64_t>{1, 1});
 }
 
@@ -446,7 +447,7 @@ TEST_CASE("counts are of the rows the view has, at every step, and start again w
             one.session.Poll(random() % 90);
 
             // Counted again from the rows themselves.
-            const taildex::session::Counts counts = one.session.CountsSoFar();
+            const taildex::Counts counts = one.session.CountsSoFar();
             const RowsRead rows = one.session.ReadRows(counts.generation, 0, kEveryRow);
             std::uint64_t errors = 0;
             std::uint64_t records = 0;
@@ -457,14 +458,14 @@ TEST_CASE("counts are of the rows the view has, at every step, and start again w
 
             INFO("step " << step);
             REQUIRE(counts.end_row == rows.rows.size());
-            REQUIRE(counts.by_level[static_cast<std::size_t>(Level::kError)] == errors);
+            REQUIRE(counts.by_level[LevelIndex(Level::kError)] == errors);
             REQUIRE(counts.by_stream == std::vector<std::uint64_t>{records});
         }
     }
 }
 
 TEST_CASE("a session says how far its generations got, so that the next one can start above") {
-    taildex::session::SessionOptions options;
+    taildex::SessionOptions options;
     options.first_generation = 10;
     Session first(options);
     auto owned = std::make_unique<MemorySource>("one\n");
@@ -498,6 +499,8 @@ TEST_CASE("what a session holds for a flood grows with its lines and with nothin
     CHECK(long_state.end_row == 4 * short_state.end_row);
     CHECK(long_bytes_a_row < 3.0);
     CHECK(long_bytes_a_row <= short_bytes_a_row);
+    // And it is counted: a line cannot be remembered in less than a byte.
+    CHECK(long_bytes_a_row > 1.0);
 }
 
 TEST_CASE("somebody who knows only the view's states ends up holding the view") {

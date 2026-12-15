@@ -24,9 +24,9 @@
 // a new generation, each give the view a new generation and empty it.
 // Generation numbers are drawn from the session, which never repeats one.
 //
-// WHAT A FILTER DOES. It is applied to a record as a whole: either every row
-// of the record is in the view or none is. The three conditions must all
-// hold.
+// WHAT A FILTER DOES. A Filter (rows.h) is applied to a record as a whole:
+// either every row of the record is in the view or none is. The three
+// conditions must all hold.
 //
 //   levels             Filter::levels[level of the record] is true.
 //   streams_left_out   The record's stream is not in the list. Streams not in
@@ -48,40 +48,23 @@
 // Rows of a record that the session placed away from the rest of it (see
 // session.h) are treated as a separate record by the filter.
 //
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
-#include <string>
-#include <vector>
 
-#include "format/format.h"
-#include "index/line_index.h"
-#include "session/session.h"
-#include "session/timeline.h"
+#include "taildex/rows.h"
 
-namespace taildex::session {
+namespace taildex {
 
-struct Filter {
-    // Which levels are let through, by format::Level. All, unless told.
-    std::array<bool, kLevelCount> levels = {true, true, true, true, true, true, true};
-    // The streams left out. A stream added later is let through.
-    std::vector<StreamId> streams_left_out;
-    // The words that must all be in a record's text. None lets every record
-    // through; an empty word is in every text.
-    std::vector<std::string> words;
-};
-
-inline bool operator==(const Filter& a, const Filter& b) {
-    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.words == b.words;
-}
-
-inline bool operator!=(const Filter& a, const Filter& b) { return !(a == b); }
+class Session;
 
 class View {
  public:
     // `session` is borrowed and must outlive the view.
     View(Session& session, Filter filter);
+
+    ~View();
 
     View(const View&) = delete;
     View& operator=(const View&) = delete;
@@ -111,66 +94,8 @@ class View {
     [[nodiscard]] std::size_t MemoryBytes() const;
 
  private:
-    // The record at the end of the session's view that does not pass yet and
-    // may still grow: how much of it has been read for the words, and which
-    // of them were found.
-    struct Undecided {
-        std::uint64_t first_row = 0;
-        std::uint64_t rows_read = 0;
-        std::vector<bool> words_found;
-    };
-
-    // What looking at one record did.
-    struct Looked {
-        // What it cost of the budget.
-        std::size_t cost = 0;
-        // The record does not pass and may still grow; nothing more can be
-        // looked at until it does or another record follows it.
-        bool waits = false;
-    };
-
-    void StartOver();
-    [[nodiscard]] bool LetsThrough(StreamId stream, format::Level level) const;
-    // Which words are found, and what finding out cost.
-    struct WordsRead {
-        std::vector<bool> found;
-        std::size_t bytes_read = 0;
-    };
-
-    // What the index says of line `line` of `stream`.
-    [[nodiscard]] index::LineSpan LineAt(StreamId stream, std::uint64_t line);
-    // Reads lines of `stream` for the words not yet in `found_before`,
-    // stopping once all are found.
-    [[nodiscard]] WordsRead ReadForWords(
-        StreamId stream,
-        std::uint64_t first_line,
-        std::uint64_t end_line,
-        std::vector<bool> found_before);
-    // Looks at the record that begins at looked_at_.
-    [[nodiscard]] Looked LookAtNext();
-
-    Session& session_;
-    Filter filter_;
-    // The words in lower case, as they are compared.
-    std::vector<std::string> words_;
-
-    std::uint64_t generation_ = 0;
-    // The session's generation the rows are of.
-    std::uint64_t session_generation_ = 0;
-
-    // Which of the session's rows pass. A timeline of two streams: the rows
-    // left out and the rows let through, in the session's order.
-    Timeline rows_;
-    // How many of the session's rows are in rows_.
-    std::uint64_t looked_at_ = 0;
-    // The record that ends at looked_at_ passed and may still grow.
-    bool last_passed_and_open_ = false;
-    Undecided undecided_;
-
-    // Lines of one stream's index, kept while they are gone through in order.
-    std::vector<index::LineSpan> lines_;
-    StreamId lines_stream_ = 0;
-    std::uint64_t lines_first_ = 0;
+    class Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
-}  // namespace taildex::session
+}  // namespace taildex

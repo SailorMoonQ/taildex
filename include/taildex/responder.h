@@ -38,11 +38,13 @@
 #include <memory>
 #include <vector>
 
-#include "session/exchange.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/rows.h"
 
-namespace taildex::session {
+namespace taildex {
+
+class Session;
+class View;
 
 struct ResponderOptions {
     std::size_t max_views = 64;
@@ -114,4 +116,4 @@ class Responder {
     std::vector<std::unique_ptr<Held>> views_;
 };
 
-}  // namespace taildex::session
+}  // namespace taildex

@@ -28,13 +28,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
+#include "taildex/format.h"
 #include "text/clean.h"
 
-using taildex::format::Format;
-using taildex::format::Level;
-using taildex::format::LevelNamed;
-using taildex::format::ParsedLine;
+using taildex::Format;
+using taildex::Level;
+using taildex::LevelNamed;
+using taildex::ParsedLine;
 
 namespace {
 
@@ -176,25 +176,25 @@ void CheckLines(const Format& format, const Expected (&lines)[Count]) {
 }  // namespace
 
 TEST_CASE("Python logging's lines are read as Python wrote them") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
 
     CheckLines(*format, kPythonLines);
 }
 
 TEST_CASE("spdlog's lines are read as spdlog wrote them") {
-    const std::unique_ptr<Format> format = taildex::format::SpdlogFormat(0s);
+    const std::unique_ptr<Format> format = taildex::SpdlogFormat(0s);
 
     CheckLines(*format, kSpdlogLines);
 }
 
 TEST_CASE("rcutils' lines are read as rcutils wrote them") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
 
     CheckLines(*format, kRcutilsLines);
 }
 
 TEST_CASE("a line with an ISO timestamp, a level and a name is read") {
-    const std::unique_ptr<Format> format = taildex::format::IsoLevelNameFormat(0s);
+    const std::unique_ptr<Format> format = taildex::IsoLevelNameFormat(0s);
 
     CheckLines(*format, kIsoLines);
 }
@@ -203,8 +203,8 @@ TEST_CASE("a line whose beginning is a record's is a record, even when the rest 
     // What a format is shown may be only the beginning of a long line. A line
     // that begins as a record does is one, and is not taken for more of the
     // record above it; what could not be read is left empty.
-    const std::unique_ptr<Format> python = taildex::format::PythonLoggingFormat(0s);
-    const std::unique_ptr<Format> rcutils = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> python = taildex::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> rcutils = taildex::RcutilsFormat();
 
     const ParsedLine no_level_yet = python->Parse("2026-12-14 07:40:29,782 - a.very.long.logger.na");
     const ParsedLine no_message_yet = python->Parse("2026-12-14 07:40:29,782 - root - ERR");
@@ -222,8 +222,8 @@ TEST_CASE("a line whose beginning is a record's is a record, even when the rest 
 }
 
 TEST_CASE("a timestamp with no zone is read in the zone its format was told") {
-    const std::unique_ptr<Format> utc = taildex::format::PythonLoggingFormat(0s);
-    const std::unique_ptr<Format> ahead = taildex::format::PythonLoggingFormat(8h);
+    const std::unique_ptr<Format> utc = taildex::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> ahead = taildex::PythonLoggingFormat(8h);
     const std::string_view line = "2026-12-14 07:40:29,782 - root - INFO - x";
 
     const ParsedLine in_utc = utc->Parse(line);
@@ -235,9 +235,9 @@ TEST_CASE("a timestamp with no zone is read in the zone its format was told") {
 }
 
 TEST_CASE("no format takes another logger's lines for its own") {
-    const std::unique_ptr<Format> python = taildex::format::PythonLoggingFormat(0s);
-    const std::unique_ptr<Format> spdlog = taildex::format::SpdlogFormat(0s);
-    const std::unique_ptr<Format> rcutils = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> python = taildex::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> spdlog = taildex::SpdlogFormat(0s);
+    const std::unique_ptr<Format> rcutils = taildex::RcutilsFormat();
 
     for (const Expected& line : kPythonLines) {
         INFO(line.line);
@@ -258,9 +258,9 @@ TEST_CASE("no format takes another logger's lines for its own") {
 
 TEST_CASE("a stream two loggers write to is read by the first format that knows the line") {
     std::vector<std::unique_ptr<Format>> formats;
-    formats.push_back(taildex::format::PythonLoggingFormat(0s));
-    formats.push_back(taildex::format::RcutilsFormat());
-    const std::unique_ptr<Format> either = taildex::format::FirstOf(std::move(formats));
+    formats.push_back(taildex::PythonLoggingFormat(0s));
+    formats.push_back(taildex::RcutilsFormat());
+    const std::unique_ptr<Format> either = taildex::FirstOf(std::move(formats));
 
     const ParsedLine from_python = either->Parse(kPythonLines[1].line);
     const ParsedLine from_rcutils = either->Parse(kRcutilsLines[1].line);
@@ -273,7 +273,7 @@ TEST_CASE("a stream two loggers write to is read by the first format that knows 
 }
 
 TEST_CASE("a word in a message is not a level") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
 
     const ParsedLine bare = format->Parse("ERROR: something went wrong");
     const ParsedLine info_about_an_error =

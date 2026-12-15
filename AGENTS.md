@@ -39,9 +39,14 @@ which account or organization it lives under. Do none of these unasked.
   nothing else. No Qt, no thread, no clock read, no sleep, nothing printed.
   Bytes come in through one seam; errors go out as values.
 - **`include/taildex/` is the installed interface**, and a header there is a
-  promise. What is not yet promised lives under `src/` (the line index is
-  there until the session interface exists); tests and benchmarks reach it
-  through a private include path.
+  promise. It includes nothing from `src/` and shows nothing of what a
+  session or a view is made of. Everything in it is in `namespace taildex`;
+  what lives under `src/` (the line index, the timeline, the cleaning of
+  text) is in a namespace of its own under that, is no promise, and is
+  reached by tests and benchmarks through a private include path.
+- **A change to the interface is a change to what is promised.** It changes
+  `docs/design.md` in the same commit. What crosses a wire (`exchange.h`,
+  and the enumerations it names) changes only with the protocol number.
 - **`synth/`**: synthetic logs for tests, benchmarks and `taildex-loggen`.
   Not part of the library and never installed.
 - **`tests/support/`**: what the tests and the fuzz targets share. The index
@@ -52,10 +57,17 @@ which account or organization it lives under. Do none of these unasked.
   timer on the caller's thread. Its tests are in `tests/qt/`, built with
   `-DTAILDEX_BUILD_QT_TESTS=ON`, and run the model under Qt's own checker of
   item models. Nothing outside `qt/`, `tests/qt/` and `examples/` may use Qt.
-- **`examples/`** (`-DTAILDEX_BUILD_EXAMPLES=ON`): a program to read and copy
-  from, the one place Qt Quick is used. It is not a product and grows no
-  features of its own; what it needs that a user would need too belongs in
-  the adapter.
+- **`examples/`**: programs to read and copy from, written as an outsider
+  writes them: their own namespace, `taildex::` spelt out. `examples/core`
+  and `examples/page` are projects of their own, built against an installed
+  taildex by `scripts/check-consumer.sh`, and the README shows their code;
+  `examples/logview` (`-DTAILDEX_BUILD_EXAMPLES=ON`) is a fuller page built
+  in the tree. Qt Quick is used here and nowhere else. An example is not a
+  product and grows no features of its own; what it needs that a user would
+  need too belongs in the library.
+- **The README's code is the examples' code.** A block of code in the README
+  is marked with the file it is from, and `scripts/check-readme.sh` (a test)
+  fails when the two differ. Change the file, then the README.
 - **A change to anything that is drawn is looked at.** Run the example on a
   screen, real or virtual, and look at what it draws; the tests of a model
   cannot see rows drawn in the wrong place.
@@ -64,7 +76,9 @@ which account or organization it lives under. Do none of these unasked.
   else there follows the rules under Code.
 - Tests, tools and benchmarks build only when taildex is the top-level
   project. `scripts/check-consumer.sh` holds that, and holds both ways of
-  using the library from another project.
+  using the library from another project: every installed header compiles
+  by itself, and the examples build and run. With `qt` as its second
+  argument it does the same for the adapter.
 
 ## Code
 
@@ -87,6 +101,15 @@ which account or organization it lives under. Do none of these unasked.
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 cmake --preset ci  && cmake --build --preset ci  && ctest --preset ci
 scripts/check-consumer.sh build/ci
+```
+
+With Qt (the adapter's tests, the examples, and the adapter from outside):
+
+```sh
+cmake -S . -B build/qt -DTAILDEX_SANITIZE=address,undefined -DTAILDEX_BUILD_QT_TESTS=ON -DTAILDEX_BUILD_EXAMPLES=ON
+cmake --build build/qt && build/qt/tests/qt/taildex_qt_tests && ctest --test-dir build/qt -R example
+cmake --preset install -DTAILDEX_BUILD_QT=ON && cmake --build --preset install
+scripts/check-consumer.sh build/install qt
 ```
 
 `dev` is Debug with AddressSanitizer and UBSan; `ci` is Release. Warnings are

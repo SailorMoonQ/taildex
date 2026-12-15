@@ -87,15 +87,22 @@
 // protocol it does not speak, and a mirror takes nothing from an answer of
 // one. There is one protocol so far.
 //
+// WHAT A PROTOCOL FIXES is what the two ends must agree on to understand
+// each other: which fields a Question and an Answer have and what each
+// means, and the numbers of the enumerations that cross (Level,
+// SourceCondition, Wanted, Refusal), which is why those are written out.
+// How the fields are laid out in bytes is not taildex's and not fixed by it:
+// both ends of one wire are written by whoever owns the wire. A field added,
+// removed or given another meaning is another protocol.
+//
 #include <cstdint>
 #include <optional>
 #include <variant>
 #include <vector>
 
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/rows.h"
 
-namespace taildex::session {
+namespace taildex {
 
 inline constexpr std::uint32_t kProtocol = 1;
 
@@ -110,7 +117,7 @@ inline bool operator==(const RowRange& a, const RowRange& b) {
     return a.first_row == b.first_row && a.row_count == b.row_count;
 }
 
-enum class Wanted { kNo, kYes };
+enum class Wanted { kNo = 0, kYes = 1 };
 
 struct Look {
     AskerId asker = 0;
@@ -180,12 +187,12 @@ struct Left {
 
 enum class Refusal {
     // The question is of a protocol the responder does not speak.
-    kUnknownProtocol,
+    kUnknownProtocol = 0,
     // The responder holds as many views as it may, and this asker has none.
-    kTooManyViews,
+    kTooManyViews = 1,
     // The filter has more words or streams, or a longer word, than the
     // responder takes.
-    kFilterTooLarge,
+    kFilterTooLarge = 2,
 };
 
 struct Refused {
@@ -199,4 +206,4 @@ struct Answer {
     std::variant<Seen, Left, Refused> what;
 };
 
-}  // namespace taildex::session
+}  // namespace taildex

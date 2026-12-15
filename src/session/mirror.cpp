@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "session/mirror.h"
+#include "taildex/mirror.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -11,12 +11,12 @@
 #include <variant>
 #include <vector>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
-namespace taildex::session {
+namespace taildex {
 namespace {
 
 constexpr std::uint64_t kBlockRows = 64;
@@ -31,7 +31,7 @@ std::size_t BlocksFor(std::size_t rows_kept) {
 
 // A row as it is kept: what came off a wire, made safe to use.
 Row Kept(const Row& row, std::size_t max_row_bytes) {
-    const bool is_a_level = static_cast<std::size_t>(row.level) < kLevelCount;
+    const bool is_a_level = LevelIndex(row.level) < kLevelCount;
     const bool is_too_large = row.text.size() + row.name.size() + row.error.size() > max_row_bytes;
 
     if (is_too_large) {
@@ -41,13 +41,13 @@ Row Kept(const Row& row, std::size_t max_row_bytes) {
         kept.line = row.line;
         kept.starts_record = row.starts_record;
         kept.cut = row.cut;
-        kept.level = is_a_level ? row.level : format::Level::kNone;
+        kept.level = is_a_level ? row.level : Level::kNone;
         kept.error = "the row is larger than this end keeps";
         return kept;
     }
 
     Row kept = row;
-    if (!is_a_level) kept.level = format::Level::kNone;
+    if (!is_a_level) kept.level = Level::kNone;
     kept.message_offset = std::min(kept.message_offset, kept.text.size());
     return kept;
 }
@@ -522,4 +522,4 @@ void ViewMirror::TakeStreams(const std::vector<StreamState>& streams) {
     streams_wanted_ = false;
 }
 
-}  // namespace taildex::session
+}  // namespace taildex

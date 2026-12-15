@@ -18,11 +18,23 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "install",
+      "displayName": "Release, the library alone, to install",
+      "binaryDir": "${sourceDir}/build/install",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "TAILDEX_BUILD_TESTS": "OFF",
+        "TAILDEX_BUILD_TOOLS": "OFF",
+        "TAILDEX_BUILD_BENCH": "OFF"
+      }
     }
   ],
   "buildPresets": [
     {"name": "dev", "configurePreset": "dev"},
-    {"name": "ci", "configurePreset": "ci"}
+    {"name": "ci", "configurePreset": "ci"},
+    {"name": "install", "configurePreset": "install"}
   ],
   "testPresets": [
     {

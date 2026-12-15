@@ -6,7 +6,7 @@
 //
 // WHAT IT IS. One row of the model is one row of a view, and the model's
 // roles are what a row says: its text, its level, which line of which stream
-// it is. The model stands on a ViewMirror (session/mirror.h), so the view may
+// it is. The model stands on a ViewMirror (taildex/mirror.h), so the view may
 // be in this process or anywhere else, and the model is the same.
 //
 // HOW IT IS FED. The model starts no thread and no timer. Whoever owns it
@@ -50,10 +50,10 @@
 #include <QObject>
 #include <QVariant>
 
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/mirror.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 namespace taildex::qt {
 
@@ -69,7 +69,7 @@ class ViewListModel final : public QAbstractListModel {
         // bool: the row's text has arrived. The other roles are empty until
         // it has.
         HereRole,
-        // int: a format::Level.
+        // int: a Level.
         LevelRole,
         // uint and qulonglong: which line of which stream.
         StreamRole,
@@ -90,41 +90,41 @@ class ViewListModel final : public QAbstractListModel {
         ErrorRole,
     };
 
-    // `asker` is this model's name at the other end; see session/exchange.h.
-    explicit ViewListModel(session::AskerId asker, QObject* parent = nullptr);
-    ViewListModel(session::AskerId asker, const session::MirrorOptions& options, QObject* parent = nullptr);
+    // `asker` is this model's name at the other end; see taildex/exchange.h.
+    explicit ViewListModel(AskerId asker, QObject* parent = nullptr);
+    ViewListModel(AskerId asker, const MirrorOptions& options, QObject* parent = nullptr);
     // A model whose view is in this process.
     ViewListModel(
-        session::AskerId asker,
-        const session::MirrorOptions& options,
-        session::AnswerNow answer_now,
+        AskerId asker,
+        const MirrorOptions& options,
+        AnswerNow answer_now,
         QObject* parent = nullptr);
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    [[nodiscard]] session::AskerId Asker() const;
+    [[nodiscard]] AskerId Asker() const;
 
     // Another filter: the model is reset and empty until the view is heard.
-    void SetFilter(session::Filter filter);
+    void SetFilter(Filter filter);
 
     // The exchange, as the mirror has it.
-    [[nodiscard]] std::optional<session::Question> TakeQuestion();
-    void Accept(const session::Answer& answer);
+    [[nodiscard]] std::optional<Question> TakeQuestion();
+    void Accept(const Answer& answer);
     void Lost(std::uint64_t question_id);
-    [[nodiscard]] session::Question Leaving();
+    [[nodiscard]] Question Leaving();
 
     // The view row a model row is, and the record it is in as last heard.
     [[nodiscard]] std::uint64_t ViewRow(int model_row) const;
-    [[nodiscard]] std::optional<session::RecordRows> RecordOf(int model_row);
+    [[nodiscard]] std::optional<RecordRows> RecordOf(int model_row);
 
     // The session's counts and streams as last heard; reading them asks for
     // them again. heard() says when to read again.
-    [[nodiscard]] std::optional<session::Counts> CountsSoFar();
-    [[nodiscard]] std::optional<std::vector<session::StreamState>> Streams();
+    [[nodiscard]] std::optional<Counts> CountsSoFar();
+    [[nodiscard]] std::optional<std::vector<StreamState>> Streams();
 
-    [[nodiscard]] std::optional<session::Refusal> WhyRefused() const;
+    [[nodiscard]] std::optional<Refusal> WhyRefused() const;
     [[nodiscard]] std::uint64_t RoundsSinceAnswer() const;
 
     [[nodiscard]] bool caughtUp() const;
@@ -140,21 +140,21 @@ class ViewListModel final : public QAbstractListModel {
 
  private:
     // The view stands at `now`: sends whatever signals the difference is.
-    void Show(const session::ViewState& now);
+    void Show(const ViewState& now);
     // The row at `view_row`, when its text is here.
-    [[nodiscard]] const session::Row* RowAt(std::uint64_t view_row) const;
+    [[nodiscard]] const Row* RowAt(std::uint64_t view_row) const;
     void PostWantsToAsk() const;
     void SayWantsToAsk();
 
-    session::AskerId asker_ = 0;
+    AskerId asker_ = 0;
     // Reading a row is what asks for it, so data() changes the mirror.
-    mutable session::ViewMirror mirror_;
+    mutable ViewMirror mirror_;
     // What the list has been told.
-    session::ViewState shown_;
+    ViewState shown_;
     int rows_ = 0;
 
     // The row read last, kept while a list reads its roles one by one.
-    mutable std::optional<session::Row> row_read_;
+    mutable std::optional<Row> row_read_;
     mutable std::uint64_t row_read_generation_ = 0;
     mutable bool wants_to_ask_is_posted_ = false;
 };

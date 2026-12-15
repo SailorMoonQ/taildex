@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "format/format.h"
+#include "taildex/format.h"
 
 #include <array>
 #include <chrono>
@@ -11,9 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "format/timestamp.h"
+#include "taildex/timestamp.h"
 
-namespace taildex::format {
+namespace taildex {
 namespace {
 
 struct LevelName {
@@ -292,4 +292,4 @@ std::unique_ptr<Format> FirstOf(std::vector<std::unique_ptr<Format>> formats) {
     return std::make_unique<First>(std::move(formats));
 }
 
-}  // namespace taildex::format
+}  // namespace taildex

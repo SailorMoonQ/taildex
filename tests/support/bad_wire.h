@@ -20,8 +20,8 @@
 #include <optional>
 #include <vector>
 
-#include "session/exchange.h"
-#include "session/responder.h"
+#include "taildex/exchange.h"
+#include "taildex/responder.h"
 
 namespace taildex::testing {
 
@@ -31,9 +31,9 @@ enum class Again { kNo, kYes };
 class BadWire {
  public:
     // `responder` is borrowed.
-    explicit BadWire(session::Responder& responder);
+    explicit BadWire(Responder& responder);
 
-    void Send(session::Question question);
+    void Send(Question question);
 
     // The question at `place` reaches the responder and its answer sets out.
     // `place` is taken modulo how many are on their way; nothing happens when
@@ -42,7 +42,7 @@ class BadWire {
 
     // The answer at `place` arrives: it is handed back for the caller to
     // give to whoever asked. Nothing when none is on its way.
-    [[nodiscard]] std::optional<session::Answer> DeliverAnswer(std::size_t place, Again again);
+    [[nodiscard]] std::optional<Answer> DeliverAnswer(std::size_t place, Again again);
 
     // The question at `place` is lost. Its id, so that a test can tell the
     // asker, as a caller that saw a request fail would.
@@ -52,15 +52,15 @@ class BadWire {
 
     // Every question on its way arrives, in the order sent, and then every
     // answer: the answers, in the order they set out.
-    [[nodiscard]] std::vector<session::Answer> DeliverEverything();
+    [[nodiscard]] std::vector<Answer> DeliverEverything();
 
     [[nodiscard]] std::size_t QuestionsOnTheWay() const;
     [[nodiscard]] std::size_t AnswersOnTheWay() const;
 
  private:
-    session::Responder& responder_;
-    std::deque<session::Question> questions_;
-    std::deque<session::Answer> answers_;
+    Responder& responder_;
+    std::deque<Question> questions_;
+    std::deque<Answer> answers_;
 };
 
 }  // namespace taildex::testing

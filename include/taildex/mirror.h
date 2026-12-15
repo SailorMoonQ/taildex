@@ -73,11 +73,10 @@
 #include <optional>
 #include <vector>
 
-#include "session/exchange.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/rows.h"
 
-namespace taildex::session {
+namespace taildex {
 
 struct MirrorOptions {
     // How many rows it keeps the text of. In blocks of 64, and never fewer
@@ -260,4 +259,4 @@ class ViewMirror {
     bool left_ = false;
 };
 
-}  // namespace taildex::session
+}  // namespace taildex

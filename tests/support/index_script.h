@@ -24,8 +24,8 @@
 #include <string_view>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_index.h"
+#include "taildex/format.h"
 
 namespace taildex::testing {
 
@@ -34,7 +34,7 @@ struct ExpectedLine {
     std::uint32_t length = 0;
     bool cut = false;
     bool starts_record = false;
-    format::Level level = format::Level::kNone;
+    Level level = Level::kNone;
 };
 
 // What an index was told, as far as it decides which lines and records a text
@@ -42,7 +42,7 @@ struct ExpectedLine {
 struct IndexRules {
     std::uint32_t max_line_bytes = 0;
     // None: every line is a record by itself.
-    const format::Format* format = nullptr;
+    const Format* format = nullptr;
     std::uint32_t max_record_lines = 1;
     std::size_t classify_bytes = index::kClassifyBytes;
 };
@@ -59,7 +59,7 @@ struct IndexRules {
 // A format for scripts, whose streams are made of the letters a and b: a line
 // that begins with b begins a record, as severe as its second letter says
 // (a for info, b for error, nothing for no level).
-[[nodiscard]] const format::Format& LetterFormat();
+[[nodiscard]] const Format& LetterFormat();
 
 // How a script went.
 struct ScriptResult {

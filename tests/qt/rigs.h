@@ -29,37 +29,37 @@
 #include <QVariant>
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "support/bad_wire.h"
 #include "support/letter_levels.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/mirror.h"
 #include "taildex/qt/local_views.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 namespace taildex::qt_testing {
 
 using taildex::MemorySource;
-using taildex::format::Level;
+using taildex::Level;
 using taildex::qt::LocalViews;
 using taildex::qt::LocalViewsOptions;
 using taildex::qt::ViewListModel;
-using taildex::session::Answer;
-using taildex::session::AskerId;
-using taildex::session::DriveBudget;
-using taildex::session::Filter;
-using taildex::session::MirrorOptions;
-using taildex::session::Question;
-using taildex::session::Responder;
-using taildex::session::Row;
-using taildex::session::Seen;
-using taildex::session::Session;
-using taildex::session::StreamOptions;
-using taildex::session::View;
+using taildex::Answer;
+using taildex::AskerId;
+using taildex::DriveBudget;
+using taildex::Filter;
+using taildex::MirrorOptions;
+using taildex::Question;
+using taildex::Responder;
+using taildex::Row;
+using taildex::Seen;
+using taildex::Session;
+using taildex::StreamOptions;
+using taildex::View;
 using taildex::testing::Again;
 using taildex::testing::BadWire;
 
@@ -69,7 +69,7 @@ inline constexpr AskerId kAsker = 7;
 inline Filter OnlyErrors() {
     Filter filter;
     filter.levels.fill(false);
-    filter.levels[static_cast<std::size_t>(Level::kError)] = true;
+    filter.levels[LevelIndex(Level::kError)] = true;
     return filter;
 }
 

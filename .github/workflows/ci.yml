@@ -77,15 +77,16 @@ jobs:
 
       # A sanitized static library needs a sanitized consumer, so this runs on
       # the plain builds.
-      - name: Build a consumer both ways, installed and add_subdirectory
+      - name: Use it as another project does, installed and add_subdirectory
         if: matrix.sanitize == ''
         run: scripts/check-consumer.sh build
 
   # The one job with Qt in it: the Qt adapter with its models under Qt's own
-  # checker of item models, and the example page run without a screen.
-  # Everything else builds with no Qt at all.
+  # checker of item models, the example pages run without a screen, and the
+  # adapter used as another project uses it. Everything else builds with no
+  # Qt at all.
   qt:
-    name: amd64, gcc 11, Qt 6.2 adapter and example
+    name: amd64, gcc 11, Qt 6.2 adapter and examples
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -119,6 +120,14 @@ jobs:
       - name: Run the example without a screen
         run: |
           ctest --test-dir build -R example_logview --output-on-failure
+
+      # The build the README tells an installer to make, and then the adapter
+      # and the least page as a project of their own would use them.
+      - name: Use the adapter as another project does, installed and add_subdirectory
+        run: |
+          cmake --preset install -DCMAKE_CXX_COMPILER=g++-11 -DTAILDEX_BUILD_QT=ON
+          cmake --build --preset install -j "$(nproc)"
+          scripts/check-consumer.sh build/install qt
 
   # libFuzzer writes the inputs: scripts for the index, lines for the formats,
   # bytes for the text cleaning. Short on purpose: it runs on every push, and

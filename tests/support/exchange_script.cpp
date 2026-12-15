@@ -17,44 +17,19 @@
 #include <variant>
 #include <vector>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "support/bad_wire.h"
 #include "support/letter_levels.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/mirror.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 namespace taildex::testing {
 namespace {
 
-using session::Accepted;
-using session::Answer;
-using session::AskerId;
-using session::Counts;
-using session::Filter;
-using session::Look;
-using session::MirrorOptions;
-using session::Question;
-using session::RecordRows;
-using session::Refusal;
-using session::Refused;
-using session::Responder;
-using session::ResponderOptions;
-using session::Row;
-using session::RowRange;
-using session::RowsHere;
-using session::RowsRead;
-using session::Seen;
-using session::Session;
-using session::StreamOptions;
-using session::StreamState;
-using session::View;
-using session::ViewMirror;
-using session::ViewState;
-using session::Wanted;
 
 constexpr std::size_t kNoBudget = std::numeric_limits<std::size_t>::max();
 constexpr std::uint64_t kNoRow = std::numeric_limits<std::uint64_t>::max();
@@ -84,7 +59,7 @@ class Bytes {
 Filter OnlyErrors() {
     Filter filter;
     filter.levels.fill(false);
-    filter.levels[static_cast<std::size_t>(format::Level::kError)] = true;
+    filter.levels[LevelIndex(Level::kError)] = true;
     return filter;
 }
 
@@ -263,7 +238,7 @@ class ExchangeRun {
     // The responder is driven, and the views the mirror is held against are
     // brought up to where the session now is.
     void Drive(std::size_t poll_bytes, std::size_t view_units) {
-        responder_.Drive(session::DriveBudget{poll_bytes, view_units});
+        responder_.Drive(DriveBudget{poll_bytes, view_units});
 
         for (const std::unique_ptr<View>& oracle : oracles_) oracle->Advance(kNoBudget);
         NoteWhatTheViewsHave();
@@ -404,7 +379,7 @@ class ExchangeRun {
 
         Question question;
         question.id = bytes.Next();
-        question.protocol = bytes.Next() % 8 == 0 ? session::kProtocol + 1 : session::kProtocol;
+        question.protocol = bytes.Next() % 8 == 0 ? kProtocol + 1 : kProtocol;
         question.what = look;
 
         const Answer answer = responder_.Reply(question);
@@ -414,7 +389,7 @@ class ExchangeRun {
     void CheckAnswer(const Question& question, const Look& look, const Answer& answer) {
         if (answer.id != question.id) return Fail("an answer has another id than its question");
 
-        if (question.protocol != session::kProtocol) {
+        if (question.protocol != kProtocol) {
             const Refused* refused = std::get_if<Refused>(&answer.what);
             if (refused == nullptr || refused->why != Refusal::kUnknownProtocol) Fail("another protocol was not refused");
             return;
@@ -618,7 +593,7 @@ class MirrorRun {
         for (int rows = bytes.Next() % 24; rows > 0; --rows) {
             Row row;
             row.row = bytes.Next() % 16 == 0 ? AwkwardNumber(bytes.Next(), seen.state.end_row) : bytes.Next() * 3ULL;
-            row.level = static_cast<format::Level>(bytes.Next());
+            row.level = static_cast<Level>(bytes.Next());
             row.text = std::string(bytes.Next() % 80, 'x') + std::to_string(row.row);
             row.name = std::string(bytes.Next() % 8, 'n');
             row.message_offset = bytes.Next();
@@ -627,7 +602,7 @@ class MirrorRun {
         }
 
         if (bytes.Next() % 4 == 0) {
-            session::RecordFound found;
+            RecordFound found;
             found.row = AwkwardNumber(bytes.Next(), seen.state.end_row);
             found.record.first_row = AwkwardNumber(bytes.Next(), seen.state.end_row);
             found.record.row_count = AwkwardNumber(bytes.Next(), seen.state.end_row);
@@ -647,13 +622,13 @@ class MirrorRun {
         }
 
         Answer answer;
-        answer.protocol = bytes.Next() % 16 == 0 ? session::kProtocol + 1 : session::kProtocol;
+        answer.protocol = bytes.Next() % 16 == 0 ? kProtocol + 1 : kProtocol;
         answer.id = bytes.Next() % 4 == 0 ? last_asked_ + 1 : last_asked_;
         const std::uint8_t kind = bytes.Next() % 16;
         if (kind == 0) {
             answer.what = Refused{static_cast<Refusal>(bytes.Next())};
         } else if (kind == 1) {
-            answer.what = session::Left{kAsker};
+            answer.what = Left{kAsker};
         } else {
             answer.what = std::move(seen);
         }
@@ -662,7 +637,7 @@ class MirrorRun {
         // was left so by whoever had its name before; the mirror counts on
         // from there.
         const Seen* told = std::get_if<Seen>(&answer.what);
-        const bool is_heard = told != nullptr && answer.protocol == session::kProtocol && told->asker == kAsker;
+        const bool is_heard = told != nullptr && answer.protocol == kProtocol && told->asker == kAsker;
         if (is_heard && told->filter_serial > filter_serial_) filter_serial_ = told->filter_serial + 1;
 
         CheckArrived(mirror_.Accept(answer));
@@ -725,7 +700,7 @@ class MirrorRun {
             const Row& row = *here.rows[at];
             if (row.row != here.first_row + at) return Fail("a row carries another row's number");
             if (row.text.size() + row.name.size() + row.error.size() > Options().max_row_bytes) return Fail("a row is larger than is kept");
-            if (static_cast<std::size_t>(row.level) >= session::kLevelCount) return Fail("a row has a level that is none");
+            if (LevelIndex(row.level) >= kLevelCount) return Fail("a row has a level that is none");
             if (row.message_offset > row.text.size()) return Fail("a row's message begins past its text");
 
             // A row that was let go and told again may read differently: the

@@ -32,39 +32,39 @@
 #include <QVariant>
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "support/bad_wire.h"
 #include "support/letter_levels.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/mirror.h"
 #include "taildex/qt/local_views.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 #include "rigs.h"
 
 namespace {
 
 using taildex::MemorySource;
-using taildex::format::Level;
+using taildex::Level;
 using taildex::qt::LocalViews;
 using taildex::qt::LocalViewsOptions;
 using taildex::qt::ViewListModel;
-using taildex::session::Answer;
-using taildex::session::AskerId;
-using taildex::session::DriveBudget;
-using taildex::session::Filter;
-using taildex::session::MirrorOptions;
-using taildex::session::Question;
-using taildex::session::Responder;
-using taildex::session::Row;
-using taildex::session::Seen;
-using taildex::session::Session;
-using taildex::session::StreamOptions;
-using taildex::session::View;
+using taildex::Answer;
+using taildex::AskerId;
+using taildex::DriveBudget;
+using taildex::Filter;
+using taildex::MirrorOptions;
+using taildex::Question;
+using taildex::Responder;
+using taildex::Row;
+using taildex::Seen;
+using taildex::Session;
+using taildex::StreamOptions;
+using taildex::View;
 using taildex::testing::Again;
 using taildex::testing::BadWire;
 
@@ -346,7 +346,7 @@ TEST_CASE("a model that was refused, and a stream that cannot be read, leave not
     // Neither model has caught up, and neither ever will.
     CHECK_FALSE(unreadable_keeps_it_behind->caughtUp());
     CHECK(unreadable_keeps_it_behind->rowCount() == 2);
-    CHECK(refused->WhyRefused() == taildex::session::Refusal::kFilterTooLarge);
+    CHECK(refused->WhyRefused() == taildex::Refusal::kFilterTooLarge);
     CHECK(views.HasNothingToDo());
 }
 
@@ -586,12 +586,12 @@ TEST_CASE("the record of a model row is given in the model's rows") {
     Remote remote;
     remote.model.Accept(AnswerOf(AskedId(remote.model), 5, 4, 12, {}));
     Answer with_record = AnswerOf(0, 5, 4, 12, {});
-    std::get<Seen>(with_record.what).record = taildex::session::RecordFound{6, taildex::session::RecordRows{5, 3}};
+    std::get<Seen>(with_record.what).record = taildex::RecordFound{6, taildex::RecordRows{5, 3}};
 
-    const std::optional<taildex::session::RecordRows> before = remote.model.RecordOf(2);
+    const std::optional<taildex::RecordRows> before = remote.model.RecordOf(2);
     with_record.id = AskedId(remote.model);
     remote.model.Accept(with_record);
-    const std::optional<taildex::session::RecordRows> record = remote.model.RecordOf(2);
+    const std::optional<taildex::RecordRows> record = remote.model.RecordOf(2);
 
     // View rows 5 to 7 are the model's rows 1 to 3.
     CHECK_FALSE(before.has_value());
@@ -607,13 +607,13 @@ TEST_CASE("the record of a row is given no further than the model goes") {
     model.Accept(AnswerOf(AskedId(model), 5, 0, 5'000'000'000ULL, {}));
     Answer with_record = AnswerOf(0, 5, 0, 5'000'000'000ULL, {});
     std::get<Seen>(with_record.what).record =
-        taildex::session::RecordFound{most_rows - 1, taildex::session::RecordRows{most_rows - 2, 10}};
+        taildex::RecordFound{most_rows - 1, taildex::RecordRows{most_rows - 2, 10}};
     (void)model.RecordOf(std::numeric_limits<int>::max() - 1);
     with_record.id = AskedId(model);
 
     model.Accept(with_record);
 
-    const std::optional<taildex::session::RecordRows> record = model.RecordOf(std::numeric_limits<int>::max() - 1);
+    const std::optional<taildex::RecordRows> record = model.RecordOf(std::numeric_limits<int>::max() - 1);
     REQUIRE(record.has_value());
     CHECK(record->first_row == most_rows - 2);
     CHECK(record->row_count == 2);
@@ -781,17 +781,17 @@ TEST_CASE("the record of a model row, the counts and the streams are the mirror'
     local.far.sources[0]->Append("I one\nE two\n  under two\n  more\nI three\n");
     local.TickToTheEnd();
 
-    const std::optional<taildex::session::RecordRows> record = local.model->RecordOf(2);
-    const std::optional<taildex::session::RecordRows> outside = local.model->RecordOf(5);
-    const std::optional<taildex::session::Counts> counts = local.model->CountsSoFar();
-    const std::optional<std::vector<taildex::session::StreamState>> streams = local.model->Streams();
+    const std::optional<taildex::RecordRows> record = local.model->RecordOf(2);
+    const std::optional<taildex::RecordRows> outside = local.model->RecordOf(5);
+    const std::optional<taildex::Counts> counts = local.model->CountsSoFar();
+    const std::optional<std::vector<taildex::StreamState>> streams = local.model->Streams();
 
     REQUIRE(record.has_value());
     CHECK(record->first_row == 1);
     CHECK(record->row_count == 3);
     CHECK_FALSE(outside.has_value());
     REQUIRE(counts.has_value());
-    CHECK(counts->by_level[static_cast<std::size_t>(Level::kError)] == 1);
+    CHECK(counts->by_level[LevelIndex(Level::kError)] == 1);
     REQUIRE(streams.has_value());
     CHECK(streams->size() == 2);
 }
@@ -800,20 +800,20 @@ TEST_CASE("a model passes on a refusal, a loss and its leaving") {
     Remote remote;
     Answer refused;
     refused.id = AskedId(remote.model);
-    refused.what = taildex::session::Refused{taildex::session::Refusal::kTooManyViews};
+    refused.what = taildex::Refused{taildex::Refusal::kTooManyViews};
 
     remote.model.Accept(refused);
-    const std::optional<taildex::session::Refusal> why = remote.model.WhyRefused();
+    const std::optional<taildex::Refusal> why = remote.model.WhyRefused();
     const std::uint64_t asked = AskedId(remote.model);
     const bool waits = !remote.model.TakeQuestion().has_value();
     remote.model.Lost(asked);
     const bool asks_after_loss = remote.model.TakeQuestion().has_value();
     const Question leaving = remote.model.Leaving();
 
-    CHECK(why == taildex::session::Refusal::kTooManyViews);
+    CHECK(why == taildex::Refusal::kTooManyViews);
     CHECK(waits);
     CHECK(asks_after_loss);
-    CHECK(std::holds_alternative<taildex::session::Leave>(leaving.what));
+    CHECK(std::holds_alternative<taildex::Leave>(leaving.what));
     CHECK_FALSE(remote.model.TakeQuestion().has_value());
     CHECK(remote.model.RoundsSinceAnswer() >= 1);
 }

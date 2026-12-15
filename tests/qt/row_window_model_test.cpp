@@ -16,10 +16,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "rigs.h"
-#include "session/exchange.h"
-#include "session/responder.h"
+#include "taildex/exchange.h"
 #include "taildex/qt/row_window_model.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
 
 namespace {
 
@@ -34,8 +34,8 @@ using taildex::qt_testing::OnlyErrors;
 using taildex::qt_testing::Remote;
 using taildex::qt_testing::RowOf;
 using taildex::qt_testing::Signals;
-using taildex::session::DriveBudget;
-using taildex::session::Filter;
+using taildex::DriveBudget;
+using taildex::Filter;
 
 // A window on a model of a view in this process, under Qt's checker.
 struct Windowed {
@@ -349,7 +349,7 @@ TEST_CASE("a row of the source that changes is said to have changed where it is 
     const Signals sent(window);
 
     // The block of 64 rows that the window's rows are in arrives.
-    std::vector<taildex::session::Row> rows;
+    std::vector<taildex::Row> rows;
     for (std::uint64_t row = 64; row < 128; ++row) rows.push_back(RowOf(row, "row " + std::to_string(row)));
     remote.model.Accept(AnswerOf(AskedId(remote.model), 5, 0, 300, rows));
 
@@ -370,7 +370,7 @@ TEST_CASE("a change to rows of the source that are outside the window is not sai
     (void)remote.model.data(remote.model.index(100, 0), ViewListModel::TextRole);
     const Signals sent(window);
 
-    std::vector<taildex::session::Row> rows;
+    std::vector<taildex::Row> rows;
     for (std::uint64_t row = 64; row < 128; ++row) rows.push_back(RowOf(row, "row " + std::to_string(row)));
     remote.model.Accept(AnswerOf(AskedId(remote.model), 5, 0, 300, rows));
 

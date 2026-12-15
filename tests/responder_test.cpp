@@ -17,35 +17,35 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "support/letter_levels.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 using taildex::MemorySource;
-using taildex::format::Level;
-using taildex::session::Answer;
-using taildex::session::AskerId;
-using taildex::session::DriveBudget;
-using taildex::session::Filter;
-using taildex::session::Leave;
-using taildex::session::Left;
-using taildex::session::Look;
-using taildex::session::Question;
-using taildex::session::Refusal;
-using taildex::session::Refused;
-using taildex::session::Responder;
-using taildex::session::ResponderOptions;
-using taildex::session::Row;
-using taildex::session::RowRange;
-using taildex::session::Seen;
-using taildex::session::Session;
-using taildex::session::StreamOptions;
-using taildex::session::ViewHeld;
-using taildex::session::Wanted;
+using taildex::Level;
+using taildex::Answer;
+using taildex::AskerId;
+using taildex::DriveBudget;
+using taildex::Filter;
+using taildex::Leave;
+using taildex::Left;
+using taildex::Look;
+using taildex::Question;
+using taildex::Refusal;
+using taildex::Refused;
+using taildex::Responder;
+using taildex::ResponderOptions;
+using taildex::Row;
+using taildex::RowRange;
+using taildex::Seen;
+using taildex::Session;
+using taildex::StreamOptions;
+using taildex::ViewHeld;
+using taildex::Wanted;
 
 namespace {
 
@@ -115,7 +115,7 @@ Look LookOf(AskerId asker) {
 Filter OnlyErrors() {
     Filter filter;
     filter.levels.fill(false);
-    filter.levels[static_cast<std::size_t>(Level::kError)] = true;
+    filter.levels[LevelIndex(Level::kError)] = true;
     return filter;
 }
 
@@ -171,7 +171,7 @@ TEST_CASE("an answer carries the id of its question") {
     const Answer answer = far.responder.Reply(question);
 
     CHECK(answer.id == 4711);
-    CHECK(answer.protocol == taildex::session::kProtocol);
+    CHECK(answer.protocol == taildex::kProtocol);
 }
 
 TEST_CASE("each asker has a view of its own, with its own filter") {
@@ -253,7 +253,7 @@ TEST_CASE("under the same number, a filter that differs in any part is applied a
     const bool other_words = starts_the_view_over(look);
     look.filter.streams_left_out = {0};
     const bool other_streams = starts_the_view_over(look);
-    look.filter.levels[static_cast<std::size_t>(Level::kInfo)] = false;
+    look.filter.levels[LevelIndex(Level::kInfo)] = false;
     const bool other_levels = starts_the_view_over(look);
     const bool the_last_again = starts_the_view_over(look);
 
@@ -443,8 +443,8 @@ TEST_CASE("counts and streams are given when they are asked for") {
     CHECK_FALSE(plain.counts.has_value());
     CHECK_FALSE(plain.streams.has_value());
     REQUIRE(with_both.counts.has_value());
-    CHECK(with_both.counts->by_level[static_cast<std::size_t>(Level::kError)] == 2);
-    CHECK(with_both.counts->by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+    CHECK(with_both.counts->by_level[LevelIndex(Level::kError)] == 2);
+    CHECK(with_both.counts->by_level[LevelIndex(Level::kInfo)] == 1);
     REQUIRE(with_both.streams.has_value());
     CHECK(with_both.streams->size() == 2);
     CHECK(with_both.streams->front().line_count == 3);
@@ -453,7 +453,7 @@ TEST_CASE("counts and streams are given when they are asked for") {
 TEST_CASE("a question of another protocol is refused, with its id") {
     Far far;
     Question question;
-    question.protocol = taildex::session::kProtocol + 1;
+    question.protocol = taildex::kProtocol + 1;
     question.id = 9;
     question.what = LookOf(kAsker);
 
@@ -627,7 +627,7 @@ TEST_CASE("a drive reads the streams and gives every view the same budget of its
     far.See(one);
     far.See(two);
 
-    const taildex::session::ViewState session_state = far.responder.Drive(DriveBudget{kNoBudget, 0});
+    const taildex::ViewState session_state = far.responder.Drive(DriveBudget{kNoBudget, 0});
     far.responder.Drive(DriveBudget{0, 500});
     const Seen first = far.See(one);
     const Seen second = far.See(two);

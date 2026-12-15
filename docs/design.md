@@ -1,7 +1,8 @@
 # Design
 
-This is the plan taildex is being built to. It says what the library will do
-and in what order; where a point is still open it says so instead of guessing.
+This is how taildex is made and why. How to use it is in the
+[README](../README.md); where a point is still open this says so instead of
+guessing.
 
 ## What it is
 
@@ -110,8 +111,8 @@ between lines. A line it does not recognise is all message and begins no
 record. Four are built in: rcutils' default console format, Python `logging`
 with the format string of its HOWTO, an ISO timestamp followed by a level and
 a name, and spdlog's default pattern. Several can be tried in order, for a
-stream more than one logger writes to. A caller can add its own. The formats
-live under `src/` until the session interface that takes one exists.
+stream more than one logger writes to. A caller can add its own, and the
+readers of the two usual spellings of a time are there for it to use.
 
 Python's and spdlog's timestamps carry no zone: both write the local time of
 the machine they ran on. Their formats are told how far ahead of UTC that
@@ -130,8 +131,7 @@ filter stands on the session's own; see [Filtered views](#filtered-views).
 
 **Session** is what a caller uses: add a stream, call `Poll` on every tick,
 ask for rows by number. Index encoding, truncation, merging and incremental
-filtering sit behind it. It lives under `src/` until its shape has met the Qt
-adapter.
+filtering sit behind it.
 
 **Responder and ViewMirror** are the two ends of looking at a view from
 somewhere else; see [Looking from somewhere else](#looking-from-somewhere-else).
@@ -143,6 +143,58 @@ views that are in the same process; see
 [A view as a Qt list model](#a-view-as-a-qt-list-model). It needs QtCore and
 nothing else of Qt. Whether a list sticks to its last row is its own
 business, not the view's.
+
+## The interface
+
+What is installed is what is promised, and it is small on purpose. A caller
+sees streams, rows, filters, questions and answers; it does not see how a
+line is found or how rows are kept in order, so those can change.
+
+| Header | What it gives |
+| --- | --- |
+| `taildex/source.h`, `file_source.h`, `memory_source.h` | Where bytes come from: the seam, and the two sources that ship |
+| `taildex/format.h`, `timestamp.h` | What a line says: the seam, the four formats that ship, and the time readers for whoever writes another |
+| `taildex/rows.h` | A view as plain data: where it stands, rows, counts, the state of streams, a filter |
+| `taildex/session.h`, `view.h` | The engine: streams in one order, and filtered views of them |
+| `taildex/exchange.h`, `responder.h`, `mirror.h` | Looking from somewhere else: questions and answers, and the two ends |
+| `taildex/version.h` | Which taildex was linked in |
+| `taildex/qt/view_list_model.h`, `row_window_model.h`, `local_views.h` | The Qt adapter |
+
+Everything installed is in `namespace taildex`, and the adapter in
+`taildex::qt`. Anything in another namespace under it (`taildex::index`,
+`taildex::text`, `taildex::session`) is not installed and is no promise: the
+line index, the timeline of rows and the cleaning of text live under `src/`.
+
+**No installed header shows what a session or a view is made of.** Each
+holds a pointer to its state, which is defined under `src/`. A header that
+held an index by value would make the index a promise; and it costs nothing
+that can be measured: the day of flood is in a view through a mirror in 1.2
+seconds before and after.
+
+**Whoever only looks at a view sees no engine.** `rows.h` and `exchange.h`
+are all the near side of an exchange needs, and neither names `Session` or
+`View`.
+
+**What crosses a wire has fixed numbers.** A `Question` and an `Answer` are
+turned into bytes by the caller, at both ends, and the two ends may be
+different versions of taildex. So the enumerations that cross (`Level`,
+`SourceCondition`, `Wanted`, `Refusal`) have their numbers written out, and
+the protocol number in every question and answer changes when a field is
+added, removed or given another meaning.
+
+**The CMake package** gives `taildex::taildex`, and `taildex::qt` to whoever
+asks for the `qt` component. Qt is looked for only then, so a project that
+wants the core finds it on a machine with no Qt.
+
+**Before 1.0 a minor version may change any of this.** The package's version
+file says so to CMake: a project that asks for 0.1 is not given 0.2.
+
+`scripts/check-consumer.sh` holds the interface to its word from outside. It
+installs taildex into a scratch directory and compiles every installed
+header by itself, in a source file that includes nothing else, with
+warnings as errors: a header that needs something that was not installed
+does not compile. Then it builds the examples as the projects they are and
+runs them.
 
 ## A view only changes at its ends
 
@@ -584,7 +636,7 @@ cut falls inside is not put back together.
 | 3 (done) | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
 | 4 (done) | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
 | 5 (done) | The exchange, the Qt adapter and an example program | The models pass Qt's model tester; under the flood the example makes items for a screenful and its memory grows with the index and nothing else |
-| 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |
+| 6 (done) | The installed interface, its review, documentation, 0.1.0 | Someone can wire up a log page from the README alone |
 
 ## Not planned for the first release
 
@@ -597,9 +649,9 @@ regular expression filters, compressed files as sources, a persistent index.
 On one amd64 desktop, a Release build with GCC 11, the file in the page cache.
 Run `taildex-bench-index` and `taildex-bench-naive` for your own.
 
-**These are the costs of knowing where the lines are, and nothing more.** A
-timestamp for each record and the positions that pass a filter come with later
-phases and are not in these numbers.
+The first table is the cost of knowing where the lines are and nothing
+more. What several streams, filters, mirrors and a page add is in the tables
+after it.
 
 On the built-in flood (505 lines a second, 21 bytes a line on average):
 
@@ -812,5 +864,12 @@ fuzz targets hold the formats (nothing they say lies outside the line) and
 the cleaning (no escape left, well-formed, and unchanged by cleaning again).
 Twenty-three bugs planted in the formats, the timestamps, the cleaning and
 the record folding were each caught by a test.
+
+The interface is held from outside; see [The interface](#the-interface).
+The check was shown to fail with a header under `include/` that included one
+under `src/`, which the build of taildex itself does not notice, and the
+page's part of it with a name misspelt in its QML. The code the README shows
+is held, line for line, to the example files it names, which that check
+builds and runs.
 
 Benchmarks use `taildex-loggen`; no recorded log is ever checked in.

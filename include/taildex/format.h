@@ -38,25 +38,35 @@
 // log (daylight saving) is not followed.
 //
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string_view>
 #include <vector>
 
-namespace taildex::format {
+namespace taildex {
 
 // How severe a record says it is, least severe first. kNone is a record that
 // names no level, and is not the same as any of the others.
+//
+// The numbers are fixed: a level crosses a wire as its number (exchange.h),
+// and counts and filters are indexed by it.
 enum class Level : std::uint8_t {
-    kNone,
-    kTrace,
-    kDebug,
-    kInfo,
-    kWarn,
-    kError,
-    kFatal,
+    kNone = 0,
+    kTrace = 1,
+    kDebug = 2,
+    kInfo = 3,
+    kWarn = 4,
+    kError = 5,
+    kFatal = 6,
 };
+
+inline constexpr std::size_t kLevelCount = 7;
+
+// Where `level` is in what is kept by level: Counts::by_level and
+// Filter::levels (rows.h).
+[[nodiscard]] constexpr std::size_t LevelIndex(Level level) { return static_cast<std::size_t>(level); }
 
 // The level a logger means by `word`, whatever its case: trace, debug, info,
 // warn or warning, error, and fatal or critical. kNone for any other word.
@@ -73,10 +83,19 @@ struct ParsedLine {
     Level level = Level::kNone;
     // Who logged it: a logger, a node. Empty when the line names nobody.
     std::string_view name;
-    // What it says. The whole line when the format did not recognise it.
+    // What it says: the rest of the line, up to its end. The whole line when
+    // the format did not recognise it.
     std::string_view message;
 };
 
+// A format for another logger is a class that implements this.
+//
+// Parse() is called on every line as it is indexed, with the beginning of the
+// line (its first 512 bytes), and again with the whole text of a row that is
+// read. So it must be a reading of the text and nothing else: the same text
+// gives the same answer, and a line whose beginning says it starts a record
+// says so however it goes on. timestamp.h reads the two usual spellings of a
+// time.
 class Format {
  public:
     virtual ~Format() = default;
@@ -100,4 +119,4 @@ class Format {
 // library in it logs for itself.
 [[nodiscard]] std::unique_ptr<Format> FirstOf(std::vector<std::unique_ptr<Format>> formats);
 
-}  // namespace taildex::format
+}  // namespace taildex

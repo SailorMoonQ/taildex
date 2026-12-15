@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "session/responder.h"
+#include "taildex/responder.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -12,11 +12,11 @@
 #include <variant>
 #include <vector>
 
-#include "session/exchange.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
-namespace taildex::session {
+namespace taildex {
 namespace {
 
 // How many rows are read from a view at a time while an answer is filled.
@@ -257,4 +257,4 @@ std::vector<Row> Responder::RowsFor(View& view, const ViewState& state, const Lo
     return rows.Take();
 }
 
-}  // namespace taildex::session
+}  // namespace taildex

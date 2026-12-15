@@ -15,23 +15,23 @@
 #include <QString>
 #include <QStringList>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/session.h"
 #include "taildex/source.h"
+#include "taildex/view.h"
 
-namespace taildex::example {
+namespace logview {
 namespace {
 
-QString Said(session::Refusal why) {
+QString Said(taildex::Refusal why) {
     switch (why) {
-        case session::Refusal::kUnknownProtocol:
+        case taildex::Refusal::kUnknownProtocol:
             return QStringLiteral("the two ends do not speak the same protocol");
-        case session::Refusal::kTooManyViews:
+        case taildex::Refusal::kTooManyViews:
             return QStringLiteral("too many views are open");
-        case session::Refusal::kFilterTooLarge:
+        case taildex::Refusal::kFilterTooLarge:
             return QStringLiteral("that is more words, or a longer word, than a filter takes");
     }
 
@@ -52,9 +52,9 @@ long ResidentKibibytes() {
 
 }  // namespace
 
-LogPage::LogPage(session::Session& session, qt::ViewListModel& model, QObject* parent)
+LogPage::LogPage(taildex::Session& session, taildex::qt::ViewListModel& model, QObject* parent)
     : QObject(parent), session_(session), model_(model) {
-    connect(&model_, &qt::ViewListModel::heard, this, &LogPage::RefreshStatus);
+    connect(&model_, &taildex::qt::ViewListModel::heard, this, &LogPage::RefreshStatus);
 }
 
 QString LogPage::words() const { return words_; }
@@ -70,7 +70,7 @@ void LogPage::setWords(const QString& words) {
 int LogPage::lowestLevel() const { return lowest_level_; }
 
 void LogPage::setLowestLevel(int level) {
-    if (level == lowest_level_ || level < 0 || level >= static_cast<int>(session::kLevelCount)) return;
+    if (level == lowest_level_ || level < 0 || level >= static_cast<int>(taildex::kLevelCount)) return;
 
     lowest_level_ = level;
     ApplyFilter();
@@ -100,10 +100,8 @@ QString LogPage::Measured() const {
 }
 
 void LogPage::ApplyFilter() {
-    session::Filter filter;
-    for (std::size_t level = 0; level < session::kLevelCount; ++level) {
-        filter.levels[level] = static_cast<int>(level) >= lowest_level_;
-    }
+    taildex::Filter filter;
+    filter.levels = taildex::LevelsFrom(static_cast<taildex::Level>(lowest_level_));
     for (const QString& word : words_.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
         filter.words.push_back(word.toStdString());
     }
@@ -116,21 +114,21 @@ void LogPage::RefreshStatus() {
     if (!model_.caughtUp()) status += QStringLiteral(", reading");
 
     // The counts are of every record, whatever the filter shows.
-    const std::optional<session::Counts> counts = model_.CountsSoFar();
+    const std::optional<taildex::Counts> counts = model_.CountsSoFar();
     if (counts) {
-        const auto of = [&counts](format::Level level) { return counts->by_level[static_cast<std::size_t>(level)]; };
+        const auto of = [&counts](taildex::Level level) { return counts->by_level[taildex::LevelIndex(level)]; };
         status += QStringLiteral("   records: %1 error, %2 warning, %3 info")
-                      .arg(of(format::Level::kError) + of(format::Level::kFatal))
-                      .arg(of(format::Level::kWarn))
-                      .arg(of(format::Level::kInfo));
+                      .arg(of(taildex::Level::kError) + of(taildex::Level::kFatal))
+                      .arg(of(taildex::Level::kWarn))
+                      .arg(of(taildex::Level::kInfo));
     }
 
     // What keeps the page from showing what was asked of it comes first.
-    if (const std::optional<session::Refusal> refused = model_.WhyRefused()) status = Said(*refused);
+    if (const std::optional<taildex::Refusal> refused = model_.WhyRefused()) status = Said(*refused);
 
-    const std::optional<std::vector<session::StreamState>> streams = model_.Streams();
-    for (const session::StreamState& stream : streams.value_or(std::vector<session::StreamState>{})) {
-        if (stream.condition != SourceCondition::kUnreadable) continue;
+    const std::optional<std::vector<taildex::StreamState>> streams = model_.Streams();
+    for (const taildex::StreamState& stream : streams.value_or(std::vector<taildex::StreamState>{})) {
+        if (stream.condition != taildex::SourceCondition::kUnreadable) continue;
 
         status += QStringLiteral("   cannot read %1: %2")
                       .arg(QString::fromStdString(stream.name), QString::fromStdString(stream.error));
@@ -142,4 +140,4 @@ void LogPage::RefreshStatus() {
     emit statusChanged();
 }
 
-}  // namespace taildex::example
+}  // namespace logview

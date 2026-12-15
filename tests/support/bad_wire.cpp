@@ -8,8 +8,8 @@
 #include <utility>
 #include <vector>
 
-#include "session/exchange.h"
-#include "session/responder.h"
+#include "taildex/exchange.h"
+#include "taildex/responder.h"
 
 namespace taildex::testing {
 namespace {
@@ -20,9 +20,9 @@ constexpr std::size_t kMostOnTheWay = 8;
 
 }  // namespace
 
-BadWire::BadWire(session::Responder& responder) : responder_(responder) {}
+BadWire::BadWire(Responder& responder) : responder_(responder) {}
 
-void BadWire::Send(session::Question question) {
+void BadWire::Send(Question question) {
     questions_.push_back(std::move(question));
     if (questions_.size() > kMostOnTheWay) questions_.pop_front();
 }
@@ -37,11 +37,11 @@ void BadWire::DeliverQuestion(std::size_t place, Again again) {
     if (again == Again::kNo) questions_.erase(questions_.begin() + static_cast<std::ptrdiff_t>(at));
 }
 
-std::optional<session::Answer> BadWire::DeliverAnswer(std::size_t place, Again again) {
+std::optional<Answer> BadWire::DeliverAnswer(std::size_t place, Again again) {
     if (answers_.empty()) return std::nullopt;
 
     const std::size_t at = place % answers_.size();
-    session::Answer answer = answers_[at];
+    Answer answer = answers_[at];
     if (again == Again::kNo) answers_.erase(answers_.begin() + static_cast<std::ptrdiff_t>(at));
 
     return answer;
@@ -62,10 +62,10 @@ void BadWire::LoseAnswer(std::size_t place) {
     answers_.erase(answers_.begin() + static_cast<std::ptrdiff_t>(place % answers_.size()));
 }
 
-std::vector<session::Answer> BadWire::DeliverEverything() {
+std::vector<Answer> BadWire::DeliverEverything() {
     while (!questions_.empty()) DeliverQuestion(0, Again::kNo);
 
-    std::vector<session::Answer> answers(answers_.begin(), answers_.end());
+    std::vector<Answer> answers(answers_.begin(), answers_.end());
     answers_.clear();
     return answers;
 }

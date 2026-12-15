@@ -18,41 +18,41 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "support/letter_levels.h"
+#include "taildex/exchange.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
+#include "taildex/mirror.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 using taildex::MemorySource;
-using taildex::format::Level;
-using taildex::session::Accepted;
-using taildex::session::Answer;
-using taildex::session::AskerId;
-using taildex::session::Counts;
-using taildex::session::DriveBudget;
-using taildex::session::Filter;
-using taildex::session::Leave;
-using taildex::session::Look;
-using taildex::session::MirrorOptions;
-using taildex::session::Question;
-using taildex::session::RecordRows;
-using taildex::session::Refusal;
-using taildex::session::Refused;
-using taildex::session::Responder;
-using taildex::session::Row;
-using taildex::session::RowRange;
-using taildex::session::RowsHere;
-using taildex::session::Seen;
-using taildex::session::Session;
-using taildex::session::StreamOptions;
-using taildex::session::StreamState;
-using taildex::session::ViewMirror;
-using taildex::session::ViewState;
-using taildex::session::Wanted;
+using taildex::Level;
+using taildex::Accepted;
+using taildex::Answer;
+using taildex::AskerId;
+using taildex::Counts;
+using taildex::DriveBudget;
+using taildex::Filter;
+using taildex::Leave;
+using taildex::Look;
+using taildex::MirrorOptions;
+using taildex::Question;
+using taildex::RecordRows;
+using taildex::Refusal;
+using taildex::Refused;
+using taildex::Responder;
+using taildex::Row;
+using taildex::RowRange;
+using taildex::RowsHere;
+using taildex::Seen;
+using taildex::Session;
+using taildex::StreamOptions;
+using taildex::StreamState;
+using taildex::ViewMirror;
+using taildex::ViewState;
+using taildex::Wanted;
 
 namespace {
 
@@ -141,7 +141,7 @@ const Look& LookIn(const Question& question) {
 Filter OnlyErrors() {
     Filter filter;
     filter.levels.fill(false);
-    filter.levels[static_cast<std::size_t>(Level::kError)] = true;
+    filter.levels[LevelIndex(Level::kError)] = true;
     return filter;
 }
 
@@ -188,7 +188,7 @@ TEST_CASE("a mirror that has heard nothing is an empty view, and its first quest
     CHECK(state.end_row == 0);
     CHECK_FALSE(state.caught_up);
     REQUIRE(question.has_value());
-    CHECK(question->protocol == taildex::session::kProtocol);
+    CHECK(question->protocol == taildex::kProtocol);
     const Look& look = LookIn(*question);
     CHECK(look.asker == kAsker);
     CHECK(look.filter_serial == 1);
@@ -655,7 +655,7 @@ TEST_CASE("a mirror that takes a name another used before it has its own filter 
         ends.Drive();
     }
 
-    const taildex::session::RowsHere rows = next.Rows(next.State().generation, 0, 5);
+    const taildex::RowsHere rows = next.Rows(next.State().generation, 0, 5);
     REQUIRE(rows.rows.size() == 1);
     REQUIRE(rows.rows.front().has_value());
     CHECK(rows.rows.front()->text == "E two");
@@ -671,7 +671,7 @@ TEST_CASE("a mirror that takes a name whose view has the same number of filter a
     // mirror's second is another.
     Filter only_warnings;
     only_warnings.levels.fill(false);
-    only_warnings.levels[static_cast<std::size_t>(Level::kWarn)] = true;
+    only_warnings.levels[LevelIndex(Level::kWarn)] = true;
     ViewMirror next(kAsker, SmallOptions());
     next.SetFilter(only_warnings);
 
@@ -682,7 +682,7 @@ TEST_CASE("a mirror that takes a name whose view has the same number of filter a
         ends.Drive();
     }
 
-    const taildex::session::RowsHere rows = next.Rows(next.State().generation, 0, 5);
+    const taildex::RowsHere rows = next.Rows(next.State().generation, 0, 5);
     REQUIRE(rows.rows.size() == 1);
     REQUIRE(rows.rows.front().has_value());
     CHECK(rows.rows.front()->text == "W three");
@@ -906,14 +906,14 @@ TEST_CASE("a record that cannot be the row's is not taken") {
     mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 10)));
     (void)mirror.RecordOf(1, 4);
     Seen seen = SeenOf(5, 10);
-    seen.record = taildex::session::RecordFound{4, RecordRows{5, 2}};
+    seen.record = taildex::RecordFound{4, RecordRows{5, 2}};
     mirror.Accept(AnswerTo(Ask(mirror), seen));
     const std::optional<RecordRows> not_holding_the_row = mirror.RecordOf(1, 4);
-    seen.record = taildex::session::RecordFound{12, RecordRows{11, 3}};
+    seen.record = taildex::RecordFound{12, RecordRows{11, 3}};
     mirror.Accept(AnswerTo(Ask(mirror), seen));
     const std::optional<RecordRows> of_a_row_outside = mirror.RecordOf(1, 9);
     // It names a row the record does not hold, though the record is in the view.
-    seen.record = taildex::session::RecordFound{8, RecordRows{3, 2}};
+    seen.record = taildex::RecordFound{8, RecordRows{3, 2}};
     mirror.Accept(AnswerTo(Ask(mirror), seen));
 
     CHECK_FALSE(not_holding_the_row.has_value());
@@ -924,7 +924,7 @@ TEST_CASE("a record that cannot be the row's is not taken") {
 TEST_CASE("a record is forgotten when its first rows go from the view") {
     ViewMirror mirror(kAsker, SmallOptions());
     Seen seen = SeenOf(5, 10);
-    seen.record = taildex::session::RecordFound{4, RecordRows{3, 4}};
+    seen.record = taildex::RecordFound{4, RecordRows{3, 4}};
     mirror.Accept(AnswerTo(Ask(mirror), seen));
     const bool held_before = mirror.RecordOf(1, 5).has_value();
     Seen later = SeenOf(5, 10);
@@ -944,7 +944,7 @@ TEST_CASE("a record that runs past the end of the view is kept as far as the vie
     ViewMirror mirror(kAsker, SmallOptions());
     mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 10)));
     Seen seen = SeenOf(5, 10);
-    seen.record = taildex::session::RecordFound{4, RecordRows{3, 1'000}};
+    seen.record = taildex::RecordFound{4, RecordRows{3, 1'000}};
 
     mirror.Accept(AnswerTo(Ask(mirror), seen));
 
@@ -977,7 +977,7 @@ TEST_CASE("counts and streams are asked for when they are read, and given as las
     CHECK(LookIn(*next).counts == Wanted::kNo);
     CHECK(LookIn(*next).streams == Wanted::kNo);
     REQUIRE(counts.has_value());
-    CHECK(counts->by_level[static_cast<std::size_t>(Level::kError)] == 2);
+    CHECK(counts->by_level[LevelIndex(Level::kError)] == 2);
     REQUIRE(streams.has_value());
     CHECK(streams->size() == 1);
     CHECK(streams->front().name == "stream");
@@ -1072,7 +1072,7 @@ TEST_CASE("a refusal that is not of the question on its way is not said") {
 TEST_CASE("nothing is taken from an answer of another protocol") {
     ViewMirror mirror(kAsker, SmallOptions());
     Answer answer = AnswerTo(Ask(mirror), SeenOf(5, 3));
-    answer.protocol = taildex::session::kProtocol + 1;
+    answer.protocol = taildex::kProtocol + 1;
 
     mirror.Accept(answer);
 
@@ -1093,7 +1093,7 @@ TEST_CASE("a mirror that leaves says so once, and the responder drops its view")
     REQUIRE(std::holds_alternative<Leave>(leaving.what));
     CHECK(std::get<Leave>(leaving.what).asker == kAsker);
     CHECK(leaving.id > on_its_way->id);
-    CHECK(std::holds_alternative<taildex::session::Left>(left.what));
+    CHECK(std::holds_alternative<taildex::Left>(left.what));
     CHECK(ends.responder.Views().empty());
 }
 
@@ -1109,7 +1109,7 @@ TEST_CASE("a mirror that has left asks nothing and takes nothing") {
     const Accepted accepted = mirror.Accept(AnswerTo(on_its_way, more));
     Answer left;
     left.id = leaving.id;
-    left.what = taildex::session::Left{kAsker};
+    left.what = taildex::Left{kAsker};
     mirror.Accept(left);
 
     CHECK_FALSE(mirror.TakeQuestion().has_value());

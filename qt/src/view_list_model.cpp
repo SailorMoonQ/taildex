@@ -18,16 +18,16 @@
 #include <QString>
 #include <QVariant>
 
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/session.h"
-#include "session/view.h"
+#include "taildex/exchange.h"
+#include "taildex/mirror.h"
+#include "taildex/session.h"
+#include "taildex/view.h"
 
 namespace taildex::qt {
 namespace {
 
 // How many of a view's rows a model can have.
-int RowsOf(const session::ViewState& state) {
+int RowsOf(const ViewState& state) {
     constexpr std::uint64_t kMostRows = std::numeric_limits<int>::max();
 
     return static_cast<int>(std::min(state.end_row - state.first_row, kMostRows));
@@ -37,16 +37,16 @@ QString Text(const std::string& utf8) { return QString::fromUtf8(utf8.data(), st
 
 }  // namespace
 
-ViewListModel::ViewListModel(session::AskerId asker, QObject* parent)
-    : ViewListModel(asker, session::MirrorOptions{}, parent) {}
+ViewListModel::ViewListModel(AskerId asker, QObject* parent)
+    : ViewListModel(asker, MirrorOptions{}, parent) {}
 
-ViewListModel::ViewListModel(session::AskerId asker, const session::MirrorOptions& options, QObject* parent)
-    : ViewListModel(asker, options, session::AnswerNow{}, parent) {}
+ViewListModel::ViewListModel(AskerId asker, const MirrorOptions& options, QObject* parent)
+    : ViewListModel(asker, options, AnswerNow{}, parent) {}
 
 ViewListModel::ViewListModel(
-    session::AskerId asker,
-    const session::MirrorOptions& options,
-    session::AnswerNow answer_now,
+    AskerId asker,
+    const MirrorOptions& options,
+    AnswerNow answer_now,
     QObject* parent)
     : QAbstractListModel(parent), asker_(asker), mirror_(asker, options, std::move(answer_now)), shown_(mirror_.State()) {}
 
@@ -55,7 +55,7 @@ int ViewListModel::rowCount(const QModelIndex& parent) const { return parent.isV
 QVariant ViewListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= rows_) return {};
 
-    const session::Row* row = RowAt(ViewRow(index.row()));
+    const Row* row = RowAt(ViewRow(index.row()));
     if (role == HereRole) return row != nullptr;
     if (row == nullptr) return {};
 
@@ -102,20 +102,20 @@ QHash<int, QByteArray> ViewListModel::roleNames() const {
     };
 }
 
-session::AskerId ViewListModel::Asker() const { return asker_; }
+AskerId ViewListModel::Asker() const { return asker_; }
 
-void ViewListModel::SetFilter(session::Filter filter) {
+void ViewListModel::SetFilter(Filter filter) {
     mirror_.SetFilter(std::move(filter));
     Show(mirror_.State());
 }
 
-std::optional<session::Question> ViewListModel::TakeQuestion() { return mirror_.TakeQuestion(); }
+std::optional<Question> ViewListModel::TakeQuestion() { return mirror_.TakeQuestion(); }
 
-void ViewListModel::Accept(const session::Answer& answer) {
-    const session::ViewState before = shown_;
+void ViewListModel::Accept(const Answer& answer) {
+    const ViewState before = shown_;
     const int rows_before = rows_;
 
-    const session::Accepted accepted = mirror_.Accept(answer);
+    const Accepted accepted = mirror_.Accept(answer);
     Show(mirror_.State());
 
     // The rows a list may have read as empty are the ones it had before this
@@ -124,7 +124,7 @@ void ViewListModel::Accept(const session::Answer& answer) {
         const std::uint64_t first_had = shown_.first_row;
         const std::uint64_t end_had = before.first_row + static_cast<std::uint64_t>(rows_before);
 
-        for (const session::RowRange& range : accepted.rows_arrived) {
+        for (const RowRange& range : accepted.rows_arrived) {
             const std::uint64_t first = std::max(range.first_row, first_had);
             const std::uint64_t end = std::min(range.first_row + range.row_count, end_had);
             if (first >= end) continue;
@@ -138,14 +138,14 @@ void ViewListModel::Accept(const session::Answer& answer) {
 
 void ViewListModel::Lost(std::uint64_t question_id) { mirror_.Lost(question_id); }
 
-session::Question ViewListModel::Leaving() { return mirror_.Leaving(); }
+Question ViewListModel::Leaving() { return mirror_.Leaving(); }
 
 std::uint64_t ViewListModel::ViewRow(int model_row) const {
     return shown_.first_row + static_cast<std::uint64_t>(model_row);
 }
 
-std::optional<session::RecordRows> ViewListModel::RecordOf(int model_row) {
-    std::optional<session::RecordRows> record = mirror_.RecordOf(shown_.generation, ViewRow(model_row));
+std::optional<RecordRows> ViewListModel::RecordOf(int model_row) {
+    std::optional<RecordRows> record = mirror_.RecordOf(shown_.generation, ViewRow(model_row));
     if (!record || record->first_row < shown_.first_row) return std::nullopt;
 
     // In the model's rows, and no further than the model goes.
@@ -154,11 +154,11 @@ std::optional<session::RecordRows> ViewListModel::RecordOf(int model_row) {
     return record;
 }
 
-std::optional<session::Counts> ViewListModel::CountsSoFar() { return mirror_.CountsSoFar(); }
+std::optional<Counts> ViewListModel::CountsSoFar() { return mirror_.CountsSoFar(); }
 
-std::optional<std::vector<session::StreamState>> ViewListModel::Streams() { return mirror_.Streams(); }
+std::optional<std::vector<StreamState>> ViewListModel::Streams() { return mirror_.Streams(); }
 
-std::optional<session::Refusal> ViewListModel::WhyRefused() const { return mirror_.WhyRefused(); }
+std::optional<Refusal> ViewListModel::WhyRefused() const { return mirror_.WhyRefused(); }
 
 std::uint64_t ViewListModel::RoundsSinceAnswer() const { return mirror_.RoundsSinceAnswer(); }
 
@@ -166,7 +166,7 @@ bool ViewListModel::caughtUp() const { return shown_.caught_up; }
 
 qulonglong ViewListModel::viewRowCount() const { return shown_.end_row - shown_.first_row; }
 
-void ViewListModel::Show(const session::ViewState& now) {
+void ViewListModel::Show(const ViewState& now) {
     const bool was_caught_up = shown_.caught_up;
     const qulonglong rows_in_view_before = viewRowCount();
 
@@ -198,11 +198,11 @@ void ViewListModel::Show(const session::ViewState& now) {
     if (viewRowCount() != rows_in_view_before) emit viewRowCountChanged();
 }
 
-const session::Row* ViewListModel::RowAt(std::uint64_t view_row) const {
+const Row* ViewListModel::RowAt(std::uint64_t view_row) const {
     const bool is_the_row_read = row_read_ && row_read_generation_ == shown_.generation && row_read_->row == view_row;
     if (is_the_row_read) return &*row_read_;
 
-    session::RowsHere here = mirror_.Rows(shown_.generation, view_row, 1);
+    RowsHere here = mirror_.Rows(shown_.generation, view_row, 1);
     if (here.rows.empty() || !here.rows.front()) {
         PostWantsToAsk();
         return nullptr;

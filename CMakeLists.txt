@@ -14,7 +14,7 @@ option(TAILDEX_BUILD_TESTS "Build the tests (fetches Catch2 v3 when none is inst
 option(TAILDEX_BUILD_TOOLS "Build the developer tools (taildex-loggen)" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_BENCH "Build the benchmarks" ${PROJECT_IS_TOP_LEVEL})
 option(TAILDEX_BUILD_FUZZ "Build the libFuzzer targets (needs Clang)" OFF)
-option(TAILDEX_BUILD_QT "Build the Qt adapter (needs QtCore 6.2 or newer)" OFF)
+option(TAILDEX_BUILD_QT "Build the Qt adapter, taildex::qt (needs QtCore 6.2 or newer)" OFF)
 option(TAILDEX_BUILD_QT_TESTS "Build the Qt adapter and its tests (needs QtCore and QtTest)" OFF)
 option(TAILDEX_BUILD_EXAMPLES "Build the Qt adapter and the example log page (needs Qt Quick)" OFF)
 option(TAILDEX_WERROR "Treat compiler warnings as errors" ${PROJECT_IS_TOP_LEVEL})
@@ -23,7 +23,11 @@ set(TAILDEX_SANITIZE "" CACHE STRING "Sanitizers for every taildex target, e.g. 
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
 include(cmake/TaildexBuildFlags.cmake)
+
+# Where the CMake package goes when taildex is installed.
+set(TAILDEX_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/taildex)
 
 # ------------------------------------------------------------------ the library
 
@@ -48,7 +52,7 @@ target_compile_features(taildex PUBLIC cxx_std_17)
 target_include_directories(taildex
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(taildex PRIVATE TAILDEX_VERSION="${PROJECT_VERSION}")
@@ -95,11 +99,11 @@ endif()
 
 # ---------------------------------------------------------------------- install
 
+# The Qt adapter, when it is built, installs itself in qt/CMakeLists.txt: a
+# set of targets of its own, which the package loads only for whoever asks
+# for the `qt` component.
 if(TAILDEX_INSTALL)
-    include(GNUInstallDirs)
     include(CMakePackageConfigHelpers)
-
-    set(TAILDEX_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/taildex)
 
     install(TARGETS taildex
         EXPORT taildexTargets

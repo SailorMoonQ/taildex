@@ -62,16 +62,16 @@
 #include <system_error>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_index.h"
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
-#include "session/session.h"
-#include "session/view.h"
 #include "synth/synthetic_log.h"
+#include "taildex/exchange.h"
 #include "taildex/file_source.h"
+#include "taildex/format.h"
+#include "taildex/mirror.h"
+#include "taildex/responder.h"
+#include "taildex/session.h"
 #include "taildex/source.h"
+#include "taildex/view.h"
 #include "text/line_text.h"
 
 namespace {
@@ -319,7 +319,7 @@ std::size_t PackedTimeBytes(const std::vector<std::int64_t>& times) {
 // knowing when a record was written.
 int MeasureRecords(const LogFile& log, double lines_per_second) {
     using namespace std::chrono_literals;
-    const std::unique_ptr<taildex::format::Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<taildex::Format> format = taildex::PythonLoggingFormat(0s);
 
     FileSource source(log.Path());
     taildex::index::IndexOptions options;
@@ -341,7 +341,7 @@ int MeasureRecords(const LogFile& log, double lines_per_second) {
         if (!index.Line(line).starts_record) continue;
 
         const taildex::text::LineText text = taildex::text::ReadLineText(source, index, line);
-        const taildex::format::ParsedLine parsed = format->Parse(text.text);
+        const taildex::ParsedLine parsed = format->Parse(text.text);
         if (parsed.time_nanos) times.push_back(*parsed.time_nanos);
     }
     const double reading_seconds = SecondsSince(reading_started);
@@ -406,13 +406,13 @@ int OpenOnce(const LogFile& log, const char* what) {
     constexpr std::size_t kPollBudgetBytes = 1024 * 1024;
 
     const std::size_t resident_before = ResidentBytes();
-    taildex::session::Session session;
-    taildex::session::StreamOptions options;
-    options.format = taildex::format::PythonLoggingFormat(0s);
+    taildex::Session session;
+    taildex::StreamOptions options;
+    options.format = taildex::PythonLoggingFormat(0s);
     session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
 
     const Clock::time_point started = Clock::now();
-    taildex::session::ViewState state = session.Poll(kPollBudgetBytes);
+    taildex::ViewState state = session.Poll(kPollBudgetBytes);
     const std::size_t first_screen = session.ReadRows(state.generation, 0, kScreenLines).rows.size();
     const double first_screen_seconds = SecondsSince(started);
 
@@ -459,15 +459,15 @@ int MergeOnce(const std::vector<taildex::synth::Spec>& specs, const char* what) 
     }
 
     const std::size_t resident_before = ResidentBytes();
-    taildex::session::Session session;
+    taildex::Session session;
     for (const std::unique_ptr<LogFile>& file : files) {
-        taildex::session::StreamOptions options;
-        options.format = taildex::format::PythonLoggingFormat(0s);
+        taildex::StreamOptions options;
+        options.format = taildex::PythonLoggingFormat(0s);
         session.AddStream("log", std::make_unique<FileSource>(file->Path()), options);
     }
 
     const Clock::time_point started = Clock::now();
-    taildex::session::ViewState state = session.Poll(kPollBudgetBytes);
+    taildex::ViewState state = session.Poll(kPollBudgetBytes);
     while (!state.caught_up) state = session.Poll(kPollBudgetBytes);
     const double seconds = SecondsSince(started);
     const std::size_t resident_after = ResidentBytes();
@@ -520,10 +520,10 @@ bool DropFromPageCache(const std::string& path) {
 
 // Fills a view with `filter` over a session that has read its log, and says
 // how long that took and what the view holds.
-void FillOnce(taildex::session::Session& session, const LogFile& log, taildex::session::Filter filter, const char* what) {
+void FillOnce(taildex::Session& session, const LogFile& log, taildex::Filter filter, const char* what) {
     constexpr std::size_t kAdvanceBudget = 1024 * 1024;
 
-    taildex::session::View view(session, std::move(filter));
+    taildex::View view(session, std::move(filter));
     const Clock::time_point started = Clock::now();
     int calls = 1;
     while (!view.Advance(kAdvanceBudget).caught_up) ++calls;
@@ -540,26 +540,26 @@ void FillOnce(taildex::session::Session& session, const LogFile& log, taildex::s
 int MeasureFilter(const LogFile& log) {
     using namespace std::chrono_literals;
 
-    taildex::session::Session session;
-    taildex::session::StreamOptions options;
-    options.format = taildex::format::PythonLoggingFormat(0s);
+    taildex::Session session;
+    taildex::StreamOptions options;
+    options.format = taildex::PythonLoggingFormat(0s);
     session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
     while (!session.Poll(kAdvanceBudgetBytes).caught_up) {
     }
 
-    FillOnce(session, log, taildex::session::Filter{}, "no filter");
+    FillOnce(session, log, taildex::Filter{}, "no filter");
 
-    taildex::session::Filter errors;
+    taildex::Filter errors;
     errors.levels.fill(false);
-    errors.levels[static_cast<std::size_t>(taildex::format::Level::kError)] = true;
+    errors.levels[taildex::LevelIndex(taildex::Level::kError)] = true;
     FillOnce(session, log, errors, "errors only");
 
     // In about one stamped line in fifty.
-    taildex::session::Filter some_word;
+    taildex::Filter some_word;
     some_word.words = {"depth 7"};
     FillOnce(session, log, some_word, "a word some records have");
 
-    taildex::session::Filter absent_word;
+    taildex::Filter absent_word;
     absent_word.words = {"no such words anywhere"};
     FillOnce(session, log, absent_word, "a word no record has");
 
@@ -578,19 +578,19 @@ int MeasureExchange(const LogFile& log) {
     constexpr std::size_t kScreenRows = 40;
     constexpr int kRounds = 2000;
 
-    taildex::session::Session session;
-    taildex::session::StreamOptions options;
-    options.format = taildex::format::PythonLoggingFormat(0s);
+    taildex::Session session;
+    taildex::StreamOptions options;
+    options.format = taildex::PythonLoggingFormat(0s);
     session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
-    taildex::session::Responder responder(session);
-    taildex::session::ViewMirror mirror(1, taildex::session::MirrorOptions{}, [&responder](const taildex::session::Question& question) {
+    taildex::Responder responder(session);
+    taildex::ViewMirror mirror(1, taildex::MirrorOptions{}, [&responder](const taildex::Question& question) {
         return responder.Reply(question);
     });
 
-    const taildex::session::DriveBudget budget{kAdvanceBudgetBytes, kAdvanceBudgetBytes};
+    const taildex::DriveBudget budget{kAdvanceBudgetBytes, kAdvanceBudgetBytes};
     const auto tick = [&] {
         responder.Drive(budget);
-        if (const std::optional<taildex::session::Question> question = mirror.TakeQuestion()) {
+        if (const std::optional<taildex::Question> question = mirror.TakeQuestion()) {
             mirror.Accept(responder.Reply(*question));
         }
     };
@@ -598,7 +598,7 @@ int MeasureExchange(const LogFile& log) {
     tick();
     while (!mirror.State().caught_up) tick();
     const double open_seconds = SecondsSince(opened);
-    const taildex::session::ViewState state = mirror.State();
+    const taildex::ViewState state = mirror.State();
 
     // A tick with nothing new, the list at the end: the question, the answer
     // with the rows at the end, and taking it.

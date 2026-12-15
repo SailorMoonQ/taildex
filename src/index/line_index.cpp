@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-#include "format/format.h"
+#include "taildex/format.h"
 #include "text/clean.h"
 
 namespace taildex::index {
@@ -24,12 +24,12 @@ constexpr std::uint8_t kRecordStartFlag = 1U << 2;
 constexpr int kLevelShift = 3;
 constexpr std::uint8_t kLevelMask = 0x7;
 
-std::uint8_t LevelBits(format::Level level) {
+std::uint8_t LevelBits(Level level) {
     return static_cast<std::uint8_t>(static_cast<std::uint8_t>(level) << kLevelShift);
 }
 
-format::Level LevelIn(std::uint8_t flags) {
-    return static_cast<format::Level>((flags >> kLevelShift) & kLevelMask);
+Level LevelIn(std::uint8_t flags) {
+    return static_cast<Level>((flags >> kLevelShift) & kLevelMask);
 }
 
 // What a line of the table is to whoever asks for it.
@@ -145,7 +145,7 @@ void LineIndex::StartOver() {
     open_line_follows_cut_ = false;
     record_lines_ = 0;
     record_recognised_ = false;
-    record_level_ = format::Level::kNone;
+    record_level_ = Level::kNone;
     ++generation_;
 }
 
@@ -294,7 +294,7 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
         return LevelBits(record_level_);
     }
 
-    format::ParsedLine parsed;
+    ParsedLine parsed;
     if (options_.format != nullptr) {
         const bool has_escape = head.find(text::kEscape) != std::string_view::npos;
         parsed = has_escape ? options_.format->Parse(text::StripEscapes(head)) : options_.format->Parse(head);
@@ -317,8 +317,8 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
     // Nothing to carry on: a record by itself, which nothing carries on.
     record_lines_ = 1;
     record_recognised_ = false;
-    record_level_ = format::Level::kNone;
-    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt, format::Level::kNone);
+    record_level_ = Level::kNone;
+    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt, Level::kNone);
     return kRecordStartFlag;
 }
 

@@ -11,8 +11,8 @@
 #include <utility>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_index.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
 #include "taildex/source.h"
 #include "text/clean.h"
@@ -210,16 +210,16 @@ std::string TextFrom(ScriptReader& script, std::size_t length) {
 }
 
 // b... begins a record; its second letter is how severe it is.
-class Letters final : public format::Format {
+class Letters final : public Format {
  public:
-    format::ParsedLine Parse(std::string_view line) const override {
-        format::ParsedLine parsed;
+    ParsedLine Parse(std::string_view line) const override {
+        ParsedLine parsed;
         parsed.message = line;
         if (line.empty() || line[0] != 'b') return parsed;
 
         parsed.starts_record = true;
-        if (line.size() > 1 && line[1] == 'a') parsed.level = format::Level::kInfo;
-        if (line.size() > 1 && line[1] == 'b') parsed.level = format::Level::kError;
+        if (line.size() > 1 && line[1] == 'a') parsed.level = Level::kInfo;
+        if (line.size() > 1 && line[1] == 'b') parsed.level = Level::kError;
         return parsed;
     }
 };
@@ -253,7 +253,7 @@ std::vector<ExpectedLine> SpansOf(std::string_view text, std::uint32_t max_line_
 }
 
 // What `format` makes of the beginning of a line, as the index shows it one.
-format::ParsedLine Read(const IndexRules& rules, std::string_view text, const ExpectedLine& line) {
+ParsedLine Read(const IndexRules& rules, std::string_view text, const ExpectedLine& line) {
     if (rules.format == nullptr) return {};
 
     const std::size_t shown = line.length < rules.classify_bytes ? line.length : rules.classify_bytes;
@@ -262,7 +262,7 @@ format::ParsedLine Read(const IndexRules& rules, std::string_view text, const Ex
 
 }  // namespace
 
-const format::Format& LetterFormat() {
+const Format& LetterFormat() {
     static const Letters letters;
     return letters;
 }
@@ -274,7 +274,7 @@ std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules
     // line, how many lines it has, and how severe it is.
     bool recognised = false;
     std::uint32_t record_lines = 0;
-    format::Level record_level = format::Level::kNone;
+    Level record_level = Level::kNone;
 
     for (std::size_t i = 0; i < lines.size(); ++i) {
         ExpectedLine& line = lines[i];
@@ -286,7 +286,7 @@ std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules
             continue;
         }
 
-        const format::ParsedLine parsed = Read(rules, text, line);
+        const ParsedLine parsed = Read(rules, text, line);
         if (parsed.starts_record) {
             recognised = true;
             record_lines = 1;
@@ -297,7 +297,7 @@ std::vector<ExpectedLine> LinesOf(std::string_view text, const IndexRules& rules
         } else {
             recognised = false;
             record_lines = 1;
-            record_level = format::Level::kNone;
+            record_level = Level::kNone;
             line.starts_record = true;
         }
         line.level = record_level;

@@ -15,15 +15,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
 #include "index/line_index.h"
 #include "synth/synthetic_log.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
 #include "taildex/source.h"
 
 using taildex::MemorySource;
-using taildex::format::Format;
-using taildex::format::Level;
+using taildex::Format;
+using taildex::Level;
 using taildex::index::IndexOptions;
 using taildex::index::LineIndex;
 using taildex::index::LineSpan;
@@ -117,7 +117,7 @@ TEST_CASE("without a format every line is a record by itself, of no level") {
 }
 
 TEST_CASE("a traceback belongs to the record above it and is as severe") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     MemorySource source(kErrorWithTraceback);
     LineIndex index(source, With(*format));
 
@@ -129,7 +129,7 @@ TEST_CASE("a traceback belongs to the record above it and is as severe") {
 }
 
 TEST_CASE("whoever asks is told of each record as it begins, with the time its line gave") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     MemorySource source(kErrorWithTraceback + "under the last record\n");
     IndexOptions options = With(*format);
     options.max_record_lines = 3;
@@ -151,7 +151,7 @@ TEST_CASE("whoever asks is told of each record as it begins, with the time its l
 }
 
 TEST_CASE("records are told once each, however the stream is read") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     MemorySource source(kErrorWithTraceback);
     LineIndex index(source, With(*format));
     ToldRecords told;
@@ -164,7 +164,7 @@ TEST_CASE("records are told once each, however the stream is read") {
 }
 
 TEST_CASE("records are told only during the call that asked") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     MemorySource source(kErrorWithTraceback);
     LineIndex index(source, With(*format));
     ToldRecords told;
@@ -179,7 +179,7 @@ TEST_CASE("records are told only during the call that asked") {
 }
 
 TEST_CASE("the records are the same when the stream comes a byte at a time") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     OneByteSource source(kErrorWithTraceback);
     LineIndex index(source, With(*format));
 
@@ -190,7 +190,7 @@ TEST_CASE("the records are the same when the stream comes a byte at a time") {
 }
 
 TEST_CASE("a coloured line is read through its colours, even a byte at a time") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     OneByteSource source(
         "\x1b[33m[WARN] [1797234031.910694752] [planner.route]: retrying request 2\x1b[0m\n"
         "\x1b[0m[INFO] [1797234031.910692743] [camera_front]: frame queue depth 3\x1b[0m\n");
@@ -203,7 +203,7 @@ TEST_CASE("a coloured line is read through its colours, even a byte at a time") 
 }
 
 TEST_CASE("a record takes only so many lines, and the lines past them are records by themselves") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     MemorySource source(
         "[ERROR] [1797234031.909233048] [planner]: it broke\n"
         "one\ntwo\nthree\nfour\n"
@@ -222,7 +222,7 @@ TEST_CASE("a record takes only so many lines, and the lines past them are record
 }
 
 TEST_CASE("a stream that never writes a timestamp is a record a line") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     MemorySource source("retry 1\nretry 2\n    at step 3\nretry 4\n");
     LineIndex index(source, With(*format));
 
@@ -233,7 +233,7 @@ TEST_CASE("a stream that never writes a timestamp is a record a line") {
 }
 
 TEST_CASE("the pieces of a cut line are one record, and lines under it still join it") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     const std::string long_message(100, 'x');
     MemorySource source(
         "[WARN] [1797234031.909231969] [planner]: " + long_message + "\n"
@@ -254,7 +254,7 @@ TEST_CASE("the pieces of a cut line are one record, and lines under it still joi
 }
 
 TEST_CASE("the rest of a cut line that looks like a record is still the rest of a line") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     const std::string record = "[INFO] [1797234031.909234940] [planner]: next";
     // A line of two such records back to back, cut exactly between them.
     MemorySource source(record + record + "\n");
@@ -268,7 +268,7 @@ TEST_CASE("the rest of a cut line that looks like a record is still the rest of 
 }
 
 TEST_CASE("a carriage return is not shown to the format") {
-    const std::unique_ptr<Format> format = taildex::format::IsoLevelNameFormat(0s);
+    const std::unique_ptr<Format> format = taildex::IsoLevelNameFormat(0s);
     MemorySource source("2023-11-14T22:13:20Z\r\nunder it\r\n");
     LineIndex index(source, With(*format));
 
@@ -279,7 +279,7 @@ TEST_CASE("a carriage return is not shown to the format") {
 }
 
 TEST_CASE("a new stream does not carry on the old one's record") {
-    const std::unique_ptr<Format> format = taildex::format::RcutilsFormat();
+    const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     MemorySource source("[ERROR] [1797234031.909233048] [planner]: it broke\n");
     LineIndex index(source, With(*format));
     index.Advance(kNoBudget);
@@ -292,7 +292,7 @@ TEST_CASE("a new stream does not carry on the old one's record") {
 }
 
 TEST_CASE("a format is shown the beginning of a line, and what lies past it is not read") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     // The level of the first line is past the first kClassifyBytes; of the
     // second, within them with a long message after.
     const std::string long_name(taildex::index::kClassifyBytes, 'n');
@@ -314,7 +314,7 @@ TEST_CASE("a format is shown the beginning of a line, and what lies past it is n
 TEST_CASE("the built-in flood is five records a second, each of 101 lines") {
     // Five stamped lines a second and a hundred raw ones after each: with no
     // timestamp of their own the raw lines carry on the stamped line above.
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     const taildex::synth::GeneratedLog flood = taildex::synth::Generate(taildex::synth::FloodSpec(10));
     MemorySource source(flood.text);
     LineIndex index(source, With(*format));
@@ -326,7 +326,7 @@ TEST_CASE("the built-in flood is five records a second, each of 101 lines") {
 }
 
 TEST_CASE("with records of at most 64 lines the flood is 38 records for each stamped line") {
-    const std::unique_ptr<Format> format = taildex::format::PythonLoggingFormat(0s);
+    const std::unique_ptr<Format> format = taildex::PythonLoggingFormat(0s);
     const taildex::synth::GeneratedLog flood = taildex::synth::Generate(taildex::synth::FloodSpec(10));
     MemorySource source(flood.text);
     IndexOptions options = With(*format);

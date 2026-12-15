@@ -12,8 +12,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/format.h"
 #include "index/line_index.h"
+#include "taildex/format.h"
 #include "taildex/memory_source.h"
 #include "taildex/source.h"
 #include "text/clean.h"
@@ -167,7 +167,7 @@ TEST_CASE("a line that cannot be read says why") {
 
 TEST_CASE("the text of a line read back is what its format reads") {
     using namespace std::chrono_literals;
-    const std::unique_ptr<taildex::format::Format> format = taildex::format::SpdlogFormat(0s);
+    const std::unique_ptr<taildex::Format> format = taildex::SpdlogFormat(0s);
     MemorySource source("[2026-12-14 07:40:31.852] [camera] [\x1b[33m\x1b[1mwarning\x1b[m] coloured warning\n");
     IndexOptions options;
     options.format = format.get();
@@ -175,10 +175,10 @@ TEST_CASE("the text of a line read back is what its format reads") {
     index.Advance(kNoBudget);
 
     const LineText line = ReadLineText(source, index, 0);
-    const taildex::format::ParsedLine parsed = format->Parse(line.text);
+    const taildex::ParsedLine parsed = format->Parse(line.text);
 
-    CHECK(index.Line(0).level == taildex::format::Level::kWarn);
-    CHECK(parsed.level == taildex::format::Level::kWarn);
+    CHECK(index.Line(0).level == taildex::Level::kWarn);
+    CHECK(parsed.level == taildex::Level::kWarn);
     CHECK(parsed.name == "camera");
     CHECK(parsed.message == "coloured warning");
 }

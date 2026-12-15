@@ -18,14 +18,16 @@
 
 namespace taildex {
 
+// The numbers are fixed: a condition crosses a wire as its number
+// (exchange.h).
 enum class SourceCondition {
     // The stream is there and can be read.
-    kReadable,
+    kReadable = 0,
     // There is no stream, which is not an error: a log nobody has written yet,
     // or one that was deleted. It reads as empty.
-    kAbsent,
+    kAbsent = 1,
     // There is something, and it cannot be read. `error` says why.
-    kUnreadable,
+    kUnreadable = 2,
 };
 
 // What a stream is at one moment.

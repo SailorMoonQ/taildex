@@ -11,11 +11,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "format/timestamp.h"
+#include "taildex/timestamp.h"
 
-using taildex::format::ParseCalendarTime;
-using taildex::format::ParsedTime;
-using taildex::format::ParseEpochSeconds;
+using taildex::ParseCalendarTime;
+using taildex::ParsedTime;
+using taildex::ParseEpochSeconds;
 
 namespace {
 

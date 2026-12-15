@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "session/view.h"
+#include "taildex/view.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -11,15 +11,17 @@
 #include <utility>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_index.h"
-#include "session/session.h"
+#include "session/session_impl.h"
 #include "session/timeline.h"
+#include "taildex/format.h"
+#include "taildex/rows.h"
+#include "taildex/session.h"
 #include "taildex/source.h"
 #include "text/clean.h"
 #include "text/line_text.h"
 
-namespace taildex::session {
+namespace taildex {
 namespace {
 
 // The two streams of a view's timeline.
@@ -63,9 +65,85 @@ bool AllFound(const std::vector<bool>& found) {
 
 }  // namespace
 
-View::View(Session& session, Filter filter) : session_(session) { SetFilter(std::move(filter)); }
+class View::Impl {
+ public:
+    Impl(Session::Impl& session, Filter filter);
 
-ViewState View::Advance(std::size_t budget) {
+    // What View does; see taildex/view.h.
+    ViewState Advance(std::size_t budget);
+    void SetFilter(Filter filter);
+    [[nodiscard]] ViewState State() const;
+    [[nodiscard]] bool HasLookedAtAll() const;
+    [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);
+    [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
+    [[nodiscard]] std::size_t MemoryBytes() const;
+
+ private:
+    // The record at the end of the session's view that does not pass yet and
+    // may still grow: how much of it has been read for the words, and which
+    // of them were found.
+    struct Undecided {
+        std::uint64_t first_row = 0;
+        std::uint64_t rows_read = 0;
+        std::vector<bool> words_found;
+    };
+
+    // What looking at one record did.
+    struct Looked {
+        // What it cost of the budget.
+        std::size_t cost = 0;
+        // The record does not pass and may still grow; nothing more can be
+        // looked at until it does or another record follows it.
+        bool waits = false;
+    };
+
+    void StartOver();
+    [[nodiscard]] bool LetsThrough(StreamId stream, Level level) const;
+    // Which words are found, and what finding out cost.
+    struct WordsRead {
+        std::vector<bool> found;
+        std::size_t bytes_read = 0;
+    };
+
+    // What the index says of line `line` of `stream`.
+    [[nodiscard]] index::LineSpan LineAt(StreamId stream, std::uint64_t line);
+    // Reads lines of `stream` for the words not yet in `found_before`,
+    // stopping once all are found.
+    [[nodiscard]] WordsRead ReadForWords(
+        StreamId stream,
+        std::uint64_t first_line,
+        std::uint64_t end_line,
+        std::vector<bool> found_before);
+    // Looks at the record that begins at looked_at_.
+    [[nodiscard]] Looked LookAtNext();
+
+    Session::Impl& session_;
+    Filter filter_;
+    // The words in lower case, as they are compared.
+    std::vector<std::string> words_;
+
+    std::uint64_t generation_ = 0;
+    // The session's generation the rows are of.
+    std::uint64_t session_generation_ = 0;
+
+    // Which of the session's rows pass. A timeline of two streams: the rows
+    // left out and the rows let through, in the session's order.
+    session::Timeline rows_;
+    // How many of the session's rows are in rows_.
+    std::uint64_t looked_at_ = 0;
+    // The record that ends at looked_at_ passed and may still grow.
+    bool last_passed_and_open_ = false;
+    Undecided undecided_;
+
+    // Lines of one stream's index, kept while they are gone through in order.
+    std::vector<index::LineSpan> lines_;
+    StreamId lines_stream_ = 0;
+    std::uint64_t lines_first_ = 0;
+};
+
+View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session) { SetFilter(std::move(filter)); }
+
+ViewState View::Impl::Advance(std::size_t budget) {
     if (session_.State().generation != session_generation_) StartOver();
 
     std::size_t spent = 0;
@@ -78,7 +156,7 @@ ViewState View::Advance(std::size_t budget) {
     return State();
 }
 
-void View::SetFilter(Filter filter) {
+void View::Impl::SetFilter(Filter filter) {
     filter_ = std::move(filter);
 
     words_.clear();
@@ -87,7 +165,7 @@ void View::SetFilter(Filter filter) {
     StartOver();
 }
 
-ViewState View::State() const {
+ViewState View::Impl::State() const {
     ViewState state;
     state.generation = generation_;
     state.end_row = rows_.LineCount(kLetThrough);
@@ -95,7 +173,7 @@ ViewState View::State() const {
     return state;
 }
 
-bool View::HasLookedAtAll() const {
+bool View::Impl::HasLookedAtAll() const {
     // A session that started over has rows this view has not begun on.
     if (session_.State().generation != session_generation_) return false;
 
@@ -107,7 +185,7 @@ bool View::HasLookedAtAll() const {
     return looked_at_ == session_rows || waits_for_more;
 }
 
-RowsRead View::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
+RowsRead View::Impl::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
     RowsRead read;
     read.state = State();
 
@@ -128,7 +206,7 @@ RowsRead View::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::
     return read;
 }
 
-std::optional<RecordRows> View::RecordOf(std::uint64_t generation, std::uint64_t row) const {
+std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::uint64_t row) const {
     const std::uint64_t end_row = rows_.LineCount(kLetThrough);
     if (generation != generation_ || session_.State().generation != session_generation_ || row >= end_row) {
         return std::nullopt;
@@ -147,11 +225,11 @@ std::optional<RecordRows> View::RecordOf(std::uint64_t generation, std::uint64_t
     return record;
 }
 
-std::size_t View::MemoryBytes() const {
+std::size_t View::Impl::MemoryBytes() const {
     return rows_.MemoryBytes() + lines_.capacity() * sizeof(index::LineSpan);
 }
 
-void View::StartOver() {
+void View::Impl::StartOver() {
     rows_.Clear();
     looked_at_ = 0;
     last_passed_and_open_ = false;
@@ -162,14 +240,14 @@ void View::StartOver() {
     session_generation_ = session_.State().generation;
 }
 
-bool View::LetsThrough(StreamId stream, format::Level level) const {
-    if (!filter_.levels[static_cast<std::size_t>(level)]) return false;
+bool View::Impl::LetsThrough(StreamId stream, Level level) const {
+    if (!filter_.levels[LevelIndex(level)]) return false;
 
     return std::find(filter_.streams_left_out.begin(), filter_.streams_left_out.end(), stream) ==
            filter_.streams_left_out.end();
 }
 
-index::LineSpan View::LineAt(StreamId stream, std::uint64_t line) {
+index::LineSpan View::Impl::LineAt(StreamId stream, std::uint64_t line) {
     // Lines are gone through in order, so the ones just after the last one
     // asked for are kept. What an index says of a line never changes.
     const bool kept = stream == lines_stream_ && line >= lines_first_ && line - lines_first_ < lines_.size();
@@ -182,7 +260,7 @@ index::LineSpan View::LineAt(StreamId stream, std::uint64_t line) {
     return lines_[static_cast<std::size_t>(line - lines_first_)];
 }
 
-View::WordsRead View::ReadForWords(
+View::Impl::WordsRead View::Impl::ReadForWords(
     StreamId stream,
     std::uint64_t first_line,
     std::uint64_t end_line,
@@ -233,9 +311,9 @@ View::WordsRead View::ReadForWords(
     return words;
 }
 
-View::Looked View::LookAtNext() {
-    const Timeline& session_rows = session_.Rows();
-    const RunOfRows run = session_rows.RunAt(looked_at_);
+View::Impl::Looked View::Impl::LookAtNext() {
+    const session::Timeline& session_rows = session_.Rows();
+    const session::RunOfRows run = session_rows.RunAt(looked_at_);
     const StreamId stream = run.first.stream;
     const std::uint64_t first_line = run.first.line + (looked_at_ - run.first_row);
     const std::uint64_t run_end_line = run.first.line + run.row_count;
@@ -290,4 +368,26 @@ View::Looked View::LookAtNext() {
     return looked;
 }
 
-}  // namespace taildex::session
+View::View(Session& session, Filter filter) : impl_(std::make_unique<Impl>(*session.impl_, std::move(filter))) {}
+
+View::~View() = default;
+
+ViewState View::Advance(std::size_t budget) { return impl_->Advance(budget); }
+
+void View::SetFilter(Filter filter) { impl_->SetFilter(std::move(filter)); }
+
+ViewState View::State() const { return impl_->State(); }
+
+bool View::HasLookedAtAll() const { return impl_->HasLookedAtAll(); }
+
+RowsRead View::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
+    return impl_->ReadRows(generation, first_row, max_rows);
+}
+
+std::optional<RecordRows> View::RecordOf(std::uint64_t generation, std::uint64_t row) const {
+    return impl_->RecordOf(generation, row);
+}
+
+std::size_t View::MemoryBytes() const { return impl_->MemoryBytes(); }
+
+}  // namespace taildex

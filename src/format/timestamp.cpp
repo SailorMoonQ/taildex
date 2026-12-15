@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "format/timestamp.h"
+#include "taildex/timestamp.h"
 
 #include <chrono>
 #include <cstddef>
@@ -8,7 +8,7 @@
 #include <optional>
 #include <string_view>
 
-namespace taildex::format {
+namespace taildex {
 namespace {
 
 constexpr std::int64_t kNanosPerSecond = 1'000'000'000;
@@ -166,4 +166,4 @@ std::optional<ParsedTime> ParseCalendarTime(std::string_view text, std::chrono::
     return ParsedTime{*nanos, length};
 }
 
-}  // namespace taildex::format
+}  // namespace taildex

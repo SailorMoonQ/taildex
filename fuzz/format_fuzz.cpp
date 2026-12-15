@@ -19,13 +19,13 @@
 #include <utility>
 #include <vector>
 
-#include "format/format.h"
+#include "taildex/format.h"
 #include "text/clean.h"
 
 namespace {
 
-using taildex::format::Format;
-using taildex::format::ParsedLine;
+using taildex::Format;
+using taildex::ParsedLine;
 
 [[noreturn]] void Fail(const char* what) {
     std::fprintf(stderr, "a format said what a line cannot: %s\n", what);
@@ -45,16 +45,16 @@ std::vector<std::unique_ptr<Format>> EveryFormat() {
     using namespace std::chrono_literals;
 
     std::vector<std::unique_ptr<Format>> formats;
-    formats.push_back(taildex::format::RcutilsFormat());
-    formats.push_back(taildex::format::PythonLoggingFormat(0s));
-    formats.push_back(taildex::format::PythonLoggingFormat(-11h));
-    formats.push_back(taildex::format::IsoLevelNameFormat(14h));
-    formats.push_back(taildex::format::SpdlogFormat(0s));
+    formats.push_back(taildex::RcutilsFormat());
+    formats.push_back(taildex::PythonLoggingFormat(0s));
+    formats.push_back(taildex::PythonLoggingFormat(-11h));
+    formats.push_back(taildex::IsoLevelNameFormat(14h));
+    formats.push_back(taildex::SpdlogFormat(0s));
 
     std::vector<std::unique_ptr<Format>> all;
-    all.push_back(taildex::format::RcutilsFormat());
-    all.push_back(taildex::format::SpdlogFormat(0s));
-    formats.push_back(taildex::format::FirstOf(std::move(all)));
+    all.push_back(taildex::RcutilsFormat());
+    all.push_back(taildex::SpdlogFormat(0s));
+    formats.push_back(taildex::FirstOf(std::move(all)));
     return formats;
 }
 

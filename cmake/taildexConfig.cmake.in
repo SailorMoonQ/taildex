@@ -1,5 +1,27 @@
 @PACKAGE_INIT@
 
+# What follows is written for CMake 3.22, whatever policies the project that
+# asks for taildex has set or has not. find_package() gives this file a
+# policy scope of its own, so nothing here reaches that project.
+cmake_policy(VERSION 3.22)
+
 include("${CMAKE_CURRENT_LIST_DIR}/taildexTargets.cmake")
+
+# The Qt adapter is the component `qt`: find_package(taildex COMPONENTS qt)
+# gives taildex::qt. It is looked for, and Qt with it, only when asked for, so
+# a project that wants the core alone needs no Qt. It is there when the
+# installed taildex was built with TAILDEX_BUILD_QT.
+if("qt" IN_LIST taildex_FIND_COMPONENTS)
+    if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/taildexQtTargets.cmake")
+        include(CMakeFindDependencyMacro)
+        find_dependency(Qt6 6.2 COMPONENTS Core)
+        include("${CMAKE_CURRENT_LIST_DIR}/taildexQtTargets.cmake")
+        set(taildex_qt_FOUND TRUE)
+    else()
+        set(taildex_qt_FOUND FALSE)
+        set(taildex_NOT_FOUND_MESSAGE
+            "this taildex was built without its Qt adapter; build it with -DTAILDEX_BUILD_QT=ON")
+    endif()
+endif()
 
 check_required_components(taildex)

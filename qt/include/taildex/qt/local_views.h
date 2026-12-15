@@ -42,10 +42,10 @@
 #include <QPointer>
 #include <QTimer>
 
-#include "session/exchange.h"
-#include "session/mirror.h"
-#include "session/responder.h"
+#include "taildex/exchange.h"
+#include "taildex/mirror.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
 
 namespace taildex::qt {
 
@@ -56,11 +56,11 @@ struct LocalViewsOptions {
     // is one drive a tick, whatever there is to do.
     std::chrono::milliseconds work_for{8};
     // What one drive may read and what each view may spend in it.
-    session::DriveBudget budget{1024 * 1024, 1024 * 1024};
-    session::MirrorOptions mirror;
+    DriveBudget budget{1024 * 1024, 1024 * 1024};
+    MirrorOptions mirror;
     // The name of the first model's view at the responder; each later model
     // takes the next.
-    session::AskerId first_asker = 1;
+    AskerId first_asker = 1;
 };
 
 enum class Ticking { kRunning, kPaused };
@@ -70,8 +70,8 @@ class LocalViews final : public QObject {
 
  public:
     // `responder` is borrowed and must outlive this.
-    explicit LocalViews(session::Responder& responder, QObject* parent = nullptr);
-    LocalViews(session::Responder& responder, const LocalViewsOptions& options, QObject* parent = nullptr);
+    explicit LocalViews(Responder& responder, QObject* parent = nullptr);
+    LocalViews(Responder& responder, const LocalViewsOptions& options, QObject* parent = nullptr);
     // The views of the models that are left are dropped.
     ~LocalViews() override;
 
@@ -85,7 +85,7 @@ class LocalViews final : public QObject {
     void SetTicking(Ticking ticking);
 
     // What a drive may read and each view may spend, from the next tick on.
-    void SetBudget(const session::DriveBudget& budget);
+    void SetBudget(const DriveBudget& budget);
 
     // One tick now. The timer calls this; a test can.
     void Tick();
@@ -99,15 +99,15 @@ class LocalViews final : public QObject {
     void ticked();
 
  private:
-    void Forget(session::AskerId asker);
+    void Forget(AskerId asker);
     // Carries each model's question to the responder and the answer back.
     void TellTheModels();
 
-    session::Responder& responder_;
+    Responder& responder_;
     LocalViewsOptions options_;
     QTimer timer_;
     std::vector<QPointer<ViewListModel>> models_;
-    session::AskerId next_asker_ = 0;
+    AskerId next_asker_ = 0;
     bool has_nothing_to_do_ = false;
 };
 

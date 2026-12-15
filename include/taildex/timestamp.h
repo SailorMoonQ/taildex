@@ -4,6 +4,9 @@
 //
 // timestamp.h - the instant a timestamp at the start of a line names.
 //
+// For whoever writes a Format (format.h): the built-in formats read their
+// timestamps with these, and a format for another logger can too.
+//
 // Two spellings are read, the two the built-in formats write:
 //
 //   1700000000.123456789            seconds since the epoch, a '.', and one
@@ -28,7 +31,7 @@
 #include <optional>
 #include <string_view>
 
-namespace taildex::format {
+namespace taildex {
 
 struct ParsedTime {
     // Nanoseconds since 1970-01-01T00:00:00Z.
@@ -47,4 +50,4 @@ struct ParsedTime {
     std::string_view text,
     std::chrono::seconds utc_offset);
 
-}  // namespace taildex::format
+}  // namespace taildex

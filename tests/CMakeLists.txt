@@ -69,6 +69,10 @@ if(TAILDEX_BUILD_TOOLS)
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/loggen_cli_test.sh $<TARGET_FILE:taildex-loggen>)
 endif()
 
+# The code the README shows is the code of the examples.
+add_test(NAME readme_code
+    COMMAND ${PROJECT_SOURCE_DIR}/scripts/check-readme.sh)
+
 if(TAILDEX_BUILD_QT_TESTS)
     add_subdirectory(qt)
 endif()

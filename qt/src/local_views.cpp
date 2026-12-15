@@ -11,16 +11,16 @@
 #include <QPointer>
 #include <QTimer>
 
-#include "session/exchange.h"
-#include "session/responder.h"
+#include "taildex/exchange.h"
 #include "taildex/qt/view_list_model.h"
+#include "taildex/responder.h"
 
 namespace taildex::qt {
 
-LocalViews::LocalViews(session::Responder& responder, QObject* parent)
+LocalViews::LocalViews(Responder& responder, QObject* parent)
     : LocalViews(responder, LocalViewsOptions{}, parent) {}
 
-LocalViews::LocalViews(session::Responder& responder, const LocalViewsOptions& options, QObject* parent)
+LocalViews::LocalViews(Responder& responder, const LocalViewsOptions& options, QObject* parent)
     : QObject(parent), responder_(responder), options_(options), next_asker_(options.first_asker) {
     timer_.setInterval(options_.tick);
     connect(&timer_, &QTimer::timeout, this, &LocalViews::Tick);
@@ -33,10 +33,10 @@ LocalViews::~LocalViews() {
 }
 
 ViewListModel* LocalViews::NewModel(QObject* parent) {
-    const session::AskerId asker = next_asker_++;
+    const AskerId asker = next_asker_++;
     // The responder and not this object: a model may outlive its maker.
-    session::Responder& responder = responder_;
-    const session::AnswerNow answer_now = [&responder](const session::Question& question) {
+    Responder& responder = responder_;
+    const AnswerNow answer_now = [&responder](const Question& question) {
         return responder.Reply(question);
     };
 
@@ -59,7 +59,7 @@ void LocalViews::SetTicking(Ticking ticking) {
     }
 }
 
-void LocalViews::SetBudget(const session::DriveBudget& budget) { options_.budget = budget; }
+void LocalViews::SetBudget(const DriveBudget& budget) { options_.budget = budget; }
 
 void LocalViews::Tick() {
     QElapsedTimer worked;
@@ -88,11 +88,11 @@ void LocalViews::TellTheModels() {
     models_.erase(std::remove_if(models_.begin(), models_.end(), is_gone), models_.end());
 
     for (const QPointer<ViewListModel>& model : models_) {
-        const std::optional<session::Question> question = model->TakeQuestion();
+        const std::optional<Question> question = model->TakeQuestion();
         if (question) model->Accept(responder_.Reply(*question));
     }
 }
 
-void LocalViews::Forget(session::AskerId asker) { responder_.Drop(asker); }
+void LocalViews::Forget(AskerId asker) { responder_.Drop(asker); }
 
 }  // namespace taildex::qt

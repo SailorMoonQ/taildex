@@ -2,44 +2,160 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright The taildex Authors
 #
-# Build tests/consumer against taildex the two ways the README offers:
-# find_package() on a scratch install of a built taildex, and
-# add_subdirectory() on this source tree.
+# Use taildex as another project does, the two ways the README offers, and
+# hold what it installs to its word.
 #
-#   scripts/check-consumer.sh <build directory>
+#   scripts/check-consumer.sh <build directory> [qt]
 #
-# CMAKE names the cmake to use, when it is not the one on PATH. The build must
-# be one without sanitizers: a sanitized static library needs a sanitized
-# consumer.
+# The build directory is a built taildex without sanitizers (a sanitized
+# static library needs a sanitized consumer). With `qt` it is one built with
+# -DTAILDEX_BUILD_QT=ON, and the Qt adapter and the example page are checked
+# as well; that needs Qt Quick. CMAKE names the cmake to use, when it is not
+# the one on PATH.
+#
+# What is checked:
+#
+#   installed, then found     the examples build as the projects they are,
+#                             from their own CMakeLists.txt, against a scratch
+#                             install; every installed header compiles alone;
+#                             the programs run and say what they should.
+#   added as a subdirectory   the same sources build against the source tree,
+#                             and nothing but the library came along.
 set -eu
 
-[ $# -eq 1 ] || { echo "usage: $0 <build directory>" >&2; exit 2; }
+[ $# -ge 1 ] && [ $# -le 2 ] || { echo "usage: $0 <build directory> [qt]" >&2; exit 2; }
 
 cmake=${CMAKE:-cmake}
 build=$(cd "$1" && pwd)
+with_qt=OFF
+[ "${2:-}" = "qt" ] && with_qt=ON
 source_dir=$(cd "$(dirname "$0")/.." && pwd)
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# Installed, then found.
-"$cmake" --install "$build" --prefix "$scratch/prefix" >/dev/null
-"$cmake" -S "$source_dir/tests/consumer" -B "$scratch/found" \
-    -DCMAKE_PREFIX_PATH="$scratch/prefix" >/dev/null
-"$cmake" --build "$scratch/found" >/dev/null
+# Runs a command quietly; what it said is shown only when it fails.
+quietly() {
+    if ! "$@" > "$scratch/said.txt" 2>&1; then
+        cat "$scratch/said.txt" >&2
+        echo "FAIL: $*" >&2
+        exit 1
+    fi
+}
 
-version=$("$scratch/found/consumer")
-echo "find_package: an installed taildex $version builds and links a consumer"
+# A log of three streams' worth of lines in the format the examples read.
+cat > "$scratch/a.log" <<'LOG'
+[INFO] [1700000000.000000000] [planner]: starting
+[WARN] [1700000002.000000000] [planner]: the camera is slow
+[ERROR] [1700000004.000000000] [planner]: the camera timed out
+  while waiting for a frame
+[INFO] [1700000006.000000000] [planner]: recovered
+LOG
+cat > "$scratch/b.log" <<'LOG'
+[INFO] [1700000001.000000000] [driver]: camera opened
+[ERROR] [1700000003.000000000] [driver]: frame dropped
+[INFO] [1700000005.000000000] [driver]: camera reopened
+LOG
 
-# Pulled in as a subdirectory. Only the library may come along: no tests, no
-# tools, and so no Catch2 fetched into somebody else's build.
-"$cmake" -S "$source_dir/tests/consumer" -B "$scratch/added" \
-    -DTAILDEX_SOURCE_DIR="$source_dir" >/dev/null
-"$cmake" --build "$scratch/added" >/dev/null
+cat > "$scratch/letters.log" <<'LOG'
+printed before the logger was set up
+2023-11-14T22:13:20.5Z I starting
+2023-11-14T22:13:21Z W the camera is slow
+2023-11-14T22:13:22+01:00 E the camera timed out
+  while waiting for a frame
+2023-11-14T22:13:23Z X no such level, so this carries on the record above
+LOG
 
-version=$("$scratch/added/consumer")
+# What the examples must say of those files.
+check_programs() {
+    programs=$1
+
+    said=$("$programs/tail" "$scratch/a.log" "$scratch/b.log" -- camera)
+    wanted="[INFO] [1700000001.000000000] [driver]: camera opened
+[WARN] [1700000002.000000000] [planner]: the camera is slow
+[ERROR] [1700000004.000000000] [planner]: the camera timed out
+  while waiting for a frame
+[INFO] [1700000005.000000000] [driver]: camera reopened
+5 of 8 rows; 2 records at error, 1 at warning"
+    if [ "$said" != "$wanted" ]; then
+        printf 'FAIL: tail said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        exit 1
+    fi
+
+    said=$("$programs/own_format" "$scratch/letters.log")
+    wanted="1 at error, 1 at warning, 1 at info, 0 at debug, 1 of no level"
+    if [ "$said" != "$wanted" ]; then
+        printf 'FAIL: own_format said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        exit 1
+    fi
+
+    said=$("$programs/two_ends" "$scratch/a.log")
+    wanted="[WARN] [1700000002.000000000] [planner]: the camera is slow
+[ERROR] [1700000004.000000000] [planner]: the camera timed out
+  while waiting for a frame"
+    if [ "$said" != "$wanted" ]; then
+        printf 'FAIL: two_ends said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        exit 1
+    fi
+}
+
+# The page has no way to say what it drew. It is run without a screen for a
+# few seconds: one that could not load its QML quits at once, and one that
+# loaded is still there when the time is up.
+check_page() {
+    page=$1
+
+    status=0
+    QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+        timeout 5 "$page" "$scratch/a.log" "$scratch/b.log" > "$scratch/page.txt" 2>&1 || status=$?
+    if [ "$status" -ne 124 ] || grep -q 'Main.qml' "$scratch/page.txt"; then
+        cat "$scratch/page.txt" >&2
+        echo "FAIL: the example page did not load and stay up (status $status)" >&2
+        exit 1
+    fi
+}
+
+# ---------------------------------------------------- installed, then found
+
+quietly "$cmake" --install "$build" --prefix "$scratch/prefix"
+
+quietly "$cmake" -S "$source_dir/examples/core" -B "$scratch/core" -DCMAKE_PREFIX_PATH="$scratch/prefix"
+quietly "$cmake" --build "$scratch/core"
+check_programs "$scratch/core"
+
+quietly "$cmake" -S "$source_dir/tests/consumer" -B "$scratch/found" \
+    -DCMAKE_PREFIX_PATH="$scratch/prefix" \
+    -DTAILDEX_HEADER_DIRS="$scratch/prefix/include" \
+    -DTAILDEX_EXAMPLES_DIR="$source_dir/examples" \
+    -DCONSUMER_QT=$with_qt
+headers=$(sed -n 's/^-- taildex headers compiled alone: //p' "$scratch/said.txt")
+quietly "$cmake" --build "$scratch/found"
+check_programs "$scratch/found"
+
+if [ "$with_qt" = ON ]; then
+    quietly "$cmake" -S "$source_dir/examples/page" -B "$scratch/page" -DCMAKE_PREFIX_PATH="$scratch/prefix"
+    quietly "$cmake" --build "$scratch/page"
+    check_page "$scratch/page/log_page"
+fi
+
+echo "find_package: an installed taildex builds and runs the examples; $headers headers compile alone (Qt adapter: $with_qt)"
+
+# ------------------------------------------------- added as a subdirectory
+#
+# Only the library may come along: no tests, no tools, and so no Catch2
+# fetched into somebody else's build.
+
+quietly "$cmake" -S "$source_dir/tests/consumer" -B "$scratch/added" \
+    -DTAILDEX_SOURCE_DIR="$source_dir" \
+    -DTAILDEX_HEADER_DIRS="$source_dir/include;$source_dir/qt/include" \
+    -DTAILDEX_EXAMPLES_DIR="$source_dir/examples" \
+    -DCONSUMER_QT=$with_qt
+quietly "$cmake" --build "$scratch/added"
+check_programs "$scratch/added"
+[ "$with_qt" = ON ] && check_page "$scratch/added/log_page"
+
 if [ -e "$scratch/added/_deps" ] || [ -n "$(find "$scratch/added" -name 'taildex-loggen' -o -name 'taildex_tests')" ]; then
     echo "FAIL: add_subdirectory built more than the library" >&2
     exit 1
 fi
-echo "add_subdirectory: taildex $version builds and links a consumer, and nothing else"
+echo "add_subdirectory: taildex builds and runs the examples, and nothing else came along (Qt adapter: $with_qt)"

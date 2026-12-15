@@ -68,8 +68,8 @@
 #include <string_view>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_table.h"
+#include "taildex/format.h"
 #include "taildex/source.h"
 
 namespace taildex::index {
@@ -93,7 +93,7 @@ struct IndexOptions {
     std::size_t read_chunk_bytes = 256 * 1024;
     // What reads the lines, borrowed for as long as the index lives. With
     // none, every line is a record by itself and has no level.
-    const format::Format* format = nullptr;
+    const Format* format = nullptr;
     // How many lines a record may have, its first included. At least 1.
     std::uint32_t max_record_lines = 256;
     // How much of a line's beginning the format is shown. At least 1.
@@ -110,7 +110,7 @@ struct LineSpan {
     // The line is the first of its record.
     bool starts_record = false;
     // How severe its record is.
-    format::Level level = format::Level::kNone;
+    Level level = Level::kNone;
 };
 
 // Told of every record the index sees begin, as it sees it: which line, how
@@ -121,7 +121,7 @@ class RecordSink {
  public:
     virtual ~RecordSink() = default;
 
-    virtual void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, format::Level level) = 0;
+    virtual void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, Level level) = 0;
 };
 
 // What one Advance() did.
@@ -230,7 +230,7 @@ class LineIndex {
     // a format recognised its first line, and how severe it is.
     std::uint32_t record_lines_ = 0;
     bool record_recognised_ = false;
-    format::Level record_level_ = format::Level::kNone;
+    Level record_level_ = Level::kNone;
     // Who is told of new records during the Advance() that is running.
     RecordSink* record_sink_ = nullptr;
 };

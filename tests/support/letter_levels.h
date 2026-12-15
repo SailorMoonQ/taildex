@@ -8,21 +8,21 @@
 //
 #include <string_view>
 
-#include "format/format.h"
+#include "taildex/format.h"
 
 namespace taildex::testing {
 
-class LetterLevels final : public format::Format {
+class LetterLevels final : public Format {
  public:
-    format::ParsedLine Parse(std::string_view line) const override {
-        format::ParsedLine parsed;
+    ParsedLine Parse(std::string_view line) const override {
+        ParsedLine parsed;
         parsed.message = line;
         if (line.size() < 2 || line[1] != ' ') return parsed;
 
-        if (line[0] == 'E') parsed.level = format::Level::kError;
-        if (line[0] == 'W') parsed.level = format::Level::kWarn;
-        if (line[0] == 'I') parsed.level = format::Level::kInfo;
-        parsed.starts_record = parsed.level != format::Level::kNone;
+        if (line[0] == 'E') parsed.level = Level::kError;
+        if (line[0] == 'W') parsed.level = Level::kWarn;
+        if (line[0] == 'I') parsed.level = Level::kInfo;
+        parsed.starts_record = parsed.level != Level::kNone;
         return parsed;
     }
 };

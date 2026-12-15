@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
-#include "session/session.h"
+#include "taildex/session.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -13,12 +13,15 @@
 #include <utility>
 #include <vector>
 
-#include "format/format.h"
 #include "index/line_index.h"
+#include "session/session_impl.h"
+#include "session/timeline.h"
+#include "taildex/format.h"
+#include "taildex/rows.h"
 #include "taildex/source.h"
 #include "text/line_text.h"
 
-namespace taildex::session {
+namespace taildex {
 namespace {
 
 // How much of one stream is read before another has its turn.
@@ -38,7 +41,7 @@ struct Segment {
     // Its first line begins a record, of this level. Lines read after their
     // record was placed begin none.
     bool begins_record = false;
-    format::Level level = format::Level::kNone;
+    Level level = Level::kNone;
 };
 
 // The records one read of a stream saw begin.
@@ -47,10 +50,10 @@ class NewRecords final : public index::RecordSink {
     struct Start {
         std::uint64_t line = 0;
         std::optional<std::int64_t> time_nanos;
-        format::Level level = format::Level::kNone;
+        Level level = Level::kNone;
     };
 
-    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, format::Level level) override {
+    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, Level level) override {
         starts_.push_back({line, time_nanos, level});
     }
 
@@ -70,7 +73,7 @@ index::IndexOptions IndexOptionsFrom(const StreamOptions& options) {
 
 }  // namespace
 
-struct Session::Stream {
+struct Session::Impl::Stream {
     Stream(StreamId stream_id, std::string stream_name, std::unique_ptr<Source> stream_source, StreamOptions stream_options)
         : id(stream_id),
           name(std::move(stream_name)),
@@ -106,7 +109,7 @@ struct Session::Stream {
         // view.
         const std::uint64_t first_start = starts.empty() ? end_line : starts.front().line;
         if (first_start > lines_segmented) {
-            waiting.push_back({first_start - lines_segmented, kBeforeEverything, false, format::Level::kNone});
+            waiting.push_back({first_start - lines_segmented, kBeforeEverything, false, Level::kNone});
         }
 
         for (std::size_t i = 0; i < starts.size(); ++i) {
@@ -154,28 +157,26 @@ struct Session::Stream {
     bool stalled = false;
 };
 
-Session::Session() = default;
-
-Session::Session(const SessionOptions& options)
+Session::Impl::Impl(const SessionOptions& options)
     : generation_(options.first_generation), last_generation_(options.first_generation) {}
 
-std::uint64_t Session::TakeGeneration() { return ++last_generation_; }
+Session::Impl::~Impl() = default;
 
-const Timeline& Session::Rows() const { return timeline_; }
+std::uint64_t Session::Impl::TakeGeneration() { return ++last_generation_; }
 
-const index::LineIndex& Session::IndexOf(StreamId stream) const { return streams_[stream]->index; }
+const session::Timeline& Session::Impl::Rows() const { return timeline_; }
 
-Source& Session::SourceOf(StreamId stream) { return *streams_[stream]->source; }
+const index::LineIndex& Session::Impl::IndexOf(StreamId stream) const { return streams_[stream]->index; }
 
-Session::~Session() = default;
+Source& Session::Impl::SourceOf(StreamId stream) { return *streams_[stream]->source; }
 
-StreamId Session::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
+StreamId Session::Impl::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
     const auto id = static_cast<StreamId>(streams_.size());
     streams_.push_back(std::make_unique<Stream>(id, std::move(name), std::move(source), std::move(options)));
     return id;
 }
 
-ViewState Session::Poll(std::size_t budget_bytes) {
+ViewState Session::Impl::Poll(std::size_t budget_bytes) {
     // Every stream is looked at whatever the budget: one that has become
     // another stream starts the view over, and one with nothing new is known
     // to have nothing new, so that it holds nobody back.
@@ -207,7 +208,7 @@ ViewState Session::Poll(std::size_t budget_bytes) {
     return State();
 }
 
-ViewState Session::State() const {
+ViewState Session::Impl::State() const {
     ViewState state;
     state.generation = generation_;
     state.end_row = timeline_.RowCount();
@@ -220,14 +221,14 @@ ViewState Session::State() const {
     return state;
 }
 
-bool Session::HasNothingToRead() const {
+bool Session::Impl::HasNothingToRead() const {
     // A stream nobody has looked at yet may hold anything.
     return std::all_of(streams_.begin(), streams_.end(), [](const std::unique_ptr<Stream>& stream) {
         return stream->looked_at && stream->NothingMoreNow();
     });
 }
 
-RowsRead Session::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
+RowsRead Session::Impl::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
     RowsRead read;
     read.state = State();
     if (generation != generation_) {
@@ -243,14 +244,14 @@ RowsRead Session::ReadRows(std::uint64_t generation, std::uint64_t first_row, st
     return read;
 }
 
-std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint64_t row) const {
+std::optional<RecordRows> Session::Impl::RecordOf(std::uint64_t generation, std::uint64_t row) const {
     if (generation != generation_ || row >= timeline_.RowCount()) return std::nullopt;
 
     // A record's rows are consecutive lines of one stream, so they are all in
     // the run the row is in. Lines that were placed after their record, away
     // from it, are a run that begins with no record's first line; they are
     // given as what they are, a group of their own.
-    const RunOfRows run = timeline_.RunAt(row);
+    const session::RunOfRows run = timeline_.RunAt(row);
     const index::LineIndex& index = streams_[run.first.stream]->index;
     const std::uint64_t line = run.first.line + (row - run.first_row);
     const std::uint64_t run_end_line = run.first.line + run.row_count;
@@ -267,7 +268,7 @@ std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint6
     return record;
 }
 
-std::vector<StreamState> Session::Streams() const {
+std::vector<StreamState> Session::Impl::Streams() const {
     std::vector<StreamState> states;
     for (const std::unique_ptr<Stream>& stream : streams_) {
         StreamState state;
@@ -283,7 +284,7 @@ std::vector<StreamState> Session::Streams() const {
     return states;
 }
 
-Counts Session::CountsSoFar() const {
+Counts Session::Impl::CountsSoFar() const {
     Counts counts = counts_;
     counts.generation = generation_;
     counts.end_row = timeline_.RowCount();
@@ -291,9 +292,9 @@ Counts Session::CountsSoFar() const {
     return counts;
 }
 
-std::uint64_t Session::LastGeneration() const { return last_generation_; }
+std::uint64_t Session::Impl::LastGeneration() const { return last_generation_; }
 
-std::size_t Session::MemoryBytes() const {
+std::size_t Session::Impl::MemoryBytes() const {
     std::size_t bytes = timeline_.MemoryBytes();
     for (const std::unique_ptr<Stream>& stream : streams_) {
         bytes += stream->index.MemoryBytes() + stream->waiting.size() * sizeof(Segment);
@@ -302,7 +303,7 @@ std::size_t Session::MemoryBytes() const {
     return bytes;
 }
 
-void Session::StartNewGeneration() {
+void Session::Impl::StartNewGeneration() {
     // No row can be kept, and no order either: the times the rows were placed
     // by are gone with the reading that gave them. Every stream is read again.
     timeline_.Clear();
@@ -312,8 +313,8 @@ void Session::StartNewGeneration() {
     generation_ = TakeGeneration();
 }
 
-Row Session::ReadRow(std::uint64_t row) {
-    const Place place = timeline_.At(row);
+Row Session::Impl::ReadRow(std::uint64_t row) {
+    const session::Place place = timeline_.At(row);
     Stream& stream = *streams_[place.stream];
     const index::LineSpan span = stream.index.Line(place.line);
 
@@ -333,7 +334,7 @@ Row Session::ReadRow(std::uint64_t row) {
     // the whole text here, for the row that begins the record.
     if (!span.starts_record || stream.options.format == nullptr) return read;
 
-    const format::ParsedLine parsed = stream.options.format->Parse(read.text);
+    const ParsedLine parsed = stream.options.format->Parse(read.text);
     if (!parsed.starts_record) return read;
 
     read.time_nanos = parsed.time_nanos;
@@ -342,7 +343,7 @@ Row Session::ReadRow(std::uint64_t row) {
     return read;
 }
 
-bool Session::ReadStream(Stream& stream, std::size_t budget_bytes) {
+bool Session::Impl::ReadStream(Stream& stream, std::size_t budget_bytes) {
     NewRecords records;
     const index::Advanced advanced = stream.index.Advance(budget_bytes, records);
     stream.looked_at = true;
@@ -360,7 +361,7 @@ bool Session::ReadStream(Stream& stream, std::size_t budget_bytes) {
     return false;
 }
 
-Session::Stream* Session::NextToRead() {
+Session::Impl::Stream* Session::Impl::NextToRead() {
     // The stream the view is waiting for: one with something to read and
     // nothing read ahead. So what is read ahead of the view is never more than
     // a slice a stream, however far apart the streams' times are, and a
@@ -372,7 +373,7 @@ Session::Stream* Session::NextToRead() {
     return nullptr;
 }
 
-void Session::PlaceRows() {
+void Session::Impl::PlaceRows() {
     while (true) {
         Stream* earliest = nullptr;
         for (const std::unique_ptr<Stream>& stream : streams_) {
@@ -392,10 +393,42 @@ void Session::PlaceRows() {
         timeline_.Append(earliest->id, segment.line_count);
         if (segment.begins_record) {
             if (earliest->id >= counts_.by_stream.size()) counts_.by_stream.resize(std::size_t{earliest->id} + 1, 0);
-            ++counts_.by_level[static_cast<std::size_t>(segment.level)];
+            ++counts_.by_level[LevelIndex(segment.level)];
             ++counts_.by_stream[earliest->id];
         }
     }
 }
 
-}  // namespace taildex::session
+Session::Session() : Session(SessionOptions{}) {}
+
+Session::Session(const SessionOptions& options) : impl_(std::make_unique<Impl>(options)) {}
+
+Session::~Session() = default;
+
+StreamId Session::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
+    return impl_->AddStream(std::move(name), std::move(source), std::move(options));
+}
+
+ViewState Session::Poll(std::size_t budget_bytes) { return impl_->Poll(budget_bytes); }
+
+ViewState Session::State() const { return impl_->State(); }
+
+bool Session::HasNothingToRead() const { return impl_->HasNothingToRead(); }
+
+RowsRead Session::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows) {
+    return impl_->ReadRows(generation, first_row, max_rows);
+}
+
+std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint64_t row) const {
+    return impl_->RecordOf(generation, row);
+}
+
+std::vector<StreamState> Session::Streams() const { return impl_->Streams(); }
+
+Counts Session::CountsSoFar() const { return impl_->CountsSoFar(); }
+
+std::uint64_t Session::LastGeneration() const { return impl_->LastGeneration(); }
+
+std::size_t Session::MemoryBytes() const { return impl_->MemoryBytes(); }
+
+}  // namespace taildex
