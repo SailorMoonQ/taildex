@@ -481,6 +481,66 @@ TEST_CASE("a new asker is refused when as many views are held as may be, and the
     CHECK(std::holds_alternative<Seen>(third_again.what));
 }
 
+TEST_CASE("fewer views allowed than are held drops none, and lets no new asker in until fewer are held") {
+    Far far;
+    far.See(LookOf(1));
+    far.See(LookOf(2));
+    far.See(LookOf(3));
+    ResponderOptions fewer = far.responder.Options();
+    fewer.max_views = 2;
+
+    far.responder.SetOptions(fewer);
+    const Answer held_before = far.Ask(LookOf(3));
+    const Answer new_asker = far.Ask(LookOf(4));
+    far.responder.Drop(1);
+    const Answer still_as_many_as_may_be = far.Ask(LookOf(4));
+    far.responder.Drop(2);
+    const Answer fewer_than_may_be = far.Ask(LookOf(4));
+
+    CHECK(std::holds_alternative<Seen>(held_before.what));
+    CHECK(WhyRefused(new_asker) == Refusal::kTooManyViews);
+    CHECK(WhyRefused(still_as_many_as_may_be) == Refusal::kTooManyViews);
+    CHECK(std::holds_alternative<Seen>(fewer_than_may_be.what));
+    CHECK(far.responder.Options().max_views == 2);
+}
+
+TEST_CASE("a smaller filter allowed than a held view has refuses its asker, and the view goes quiet") {
+    Far far;
+    Look look = LookOf(1);
+    look.filter.words = {"one", "two", "three"};
+    far.See(look);
+    ResponderOptions smaller = far.responder.Options();
+    smaller.max_filter_words = 2;
+
+    far.responder.SetOptions(smaller);
+    far.DriveToTheEnd();
+    const Answer answer = far.Ask(look);
+    const std::vector<ViewHeld> held = far.responder.Views();
+
+    CHECK(WhyRefused(answer) == Refusal::kFilterTooLarge);
+    REQUIRE(held.size() == 1);
+    CHECK(held[0].drives_since_asked == 2);
+}
+
+TEST_CASE("smaller answers allowed are what the next answer is") {
+    Far far;
+    far.WriteLines(100);
+    Look look = LookOf(1);
+    look.rows = {{0, 50}};
+    far.See(look);
+    far.DriveToTheEnd();
+    look.generation = far.See(look).state.generation;
+    const std::size_t rows_before = far.See(look).rows.size();
+    ResponderOptions smaller = far.responder.Options();
+    smaller.max_rows_per_answer = 7;
+
+    far.responder.SetOptions(smaller);
+    const std::size_t rows_after = far.See(look).rows.size();
+
+    CHECK(rows_before == 50);
+    CHECK(rows_after == 7);
+}
+
 TEST_CASE("a filter larger than the responder takes is refused, and makes no view") {
     ResponderOptions options;
     options.max_filter_words = 2;

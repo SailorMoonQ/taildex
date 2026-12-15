@@ -733,6 +733,10 @@ A mirror is a view for whoever looks: `SetFilter()`, `State()`, `Rows()`
 (which gives a `taildex::RowsHere`), `RecordOf()`, `CountsSoFar()` and
 `Streams()`, none of which waits.
 
+What a responder will do for one question is bounded: how many views it
+holds, how large a filter and an answer may be. `ResponderOptions` has the
+limits, given when it is made or later with `Responder::SetOptions()`.
+
 In Qt the near side is a `ViewListModel` you construct yourself,
 `taildex::qt::ViewListModel model(7);`, where the number is its name at the
 far side as a mirror's is. It has the same `TakeQuestion()` and `Accept()`,

@@ -407,6 +407,14 @@ looked gives what is left of the line, until the next poll finds the stream
 changed and starts another generation. A mirror keeps the text it was given
 for as long as that generation lasts.
 
+**The responder's limits can be changed while it runs**, and changing them
+drops nothing that is held. With fewer views allowed than are held, every
+view stays and is answered, and no new asker gets one until fewer are held
+than may be. With a smaller filter allowed than a held view has, that asker
+is refused from then on, since every question repeats its filter; its view
+counts as quiet and goes when the maker drops it. Smaller answers are what
+the next answer is.
+
 ## A view as a Qt list model
 
 One row of the model is one row of a view, and the model's roles are what a

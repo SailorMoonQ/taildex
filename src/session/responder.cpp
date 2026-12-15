@@ -122,6 +122,10 @@ Responder::Responder(Session& session, const ResponderOptions& options) : sessio
 
 Responder::~Responder() = default;
 
+void Responder::SetOptions(const ResponderOptions& options) { options_ = options; }
+
+const ResponderOptions& Responder::Options() const { return options_; }
+
 Answer Responder::Reply(const Question& question) {
     Answer answer = question.protocol == kProtocol
                         ? std::visit([this](const auto& what) { return ReplyTo(what); }, question.what)

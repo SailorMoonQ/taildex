@@ -83,6 +83,20 @@ class Responder {
     Responder(const Responder&) = delete;
     Responder& operator=(const Responder&) = delete;
 
+    // Other limits, from the next question on. Nothing held is dropped by
+    // it:
+    //
+    //   fewer views than are held   every view held stays and goes on being
+    //                               answered; no new asker gets one until
+    //                               fewer are held than may be.
+    //   a smaller filter than a     that asker is refused from then on, since
+    //   view held has               every question repeats its filter. Its
+    //                               view stays, counts as quiet, and goes
+    //                               when the maker drops it.
+    //   smaller answers             the next answer is that small.
+    void SetOptions(const ResponderOptions& options);
+    [[nodiscard]] const ResponderOptions& Options() const;
+
     [[nodiscard]] Answer Reply(const Question& question);
 
     // Polls the session and advances every view. Where the session's own
