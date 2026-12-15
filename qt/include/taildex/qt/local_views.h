@@ -84,8 +84,18 @@ class LocalViews final : public QObject {
     void Start();
     void SetTicking(Ticking ticking);
 
+    // What was given in LocalViewsOptions can be changed while it runs.
+
     // What a drive may read and each view may spend, from the next tick on.
     void SetBudget(const DriveBudget& budget);
+
+    // How far apart ticks are when nothing is behind. A tick that is waiting
+    // its turn waits this long from now instead.
+    void SetTick(std::chrono::milliseconds tick);
+
+    // How long a tick goes on driving while there is something to do, from
+    // the next tick on.
+    void SetWorkFor(std::chrono::milliseconds work_for);
 
     // One tick now. The timer calls this; a test can.
     void Tick();

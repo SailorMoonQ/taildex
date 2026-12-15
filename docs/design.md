@@ -436,6 +436,11 @@ in under two seconds. Once there is nothing to do the ticks are a tenth of a
 second apart again. However many drives a tick makes, each model is told
 once, at its end.
 
+How far apart ticks are, how long one works and how much one drive reads
+can each be changed while the ticks run. A longer wait set while a log is
+still being read does not hold the reading up: it is the wait of the tick
+that finds nothing left to do.
+
 "Something to do" is asked of the responder, and is not the same as "not
 caught up". A view whose stream cannot be read has not caught up and never
 will, and a model whose filter was refused has no view at all; neither leaves

@@ -493,8 +493,10 @@ What to know when you make it yours:
 
   A longer tick looks at the files less often, and new lines show that much
   later; catching up with a log that was just opened is not slowed, because
-  ticks follow one another while there is something to do. Without Qt there
-  is no interval at all: `Poll()` runs when your own loop calls it.
+  ticks follow one another while there is something to do. All of it can be
+  changed while the page runs: `SetTick()`, `SetWorkFor()`, `SetBudget()`
+  (how much one drive reads) and `SetTicking()` (pause and resume). Without
+  Qt there is no interval at all: `Poll()` runs when your own loop calls it.
 - **A last line with no newline yet is not a row.** It becomes one when its
   newline is written.
 - **Lifetimes.** The session outlives the responder, the responder outlives

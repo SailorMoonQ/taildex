@@ -268,6 +268,84 @@ TEST_CASE("a model that is destroyed has its view dropped") {
     CHECK(far.responder.Views().front().asker == second->Asker());
 }
 
+TEST_CASE("how far apart ticks are can be changed while they run") {
+    int argc = 1;
+    char name[] = "taildex_qt_tests";
+    char* argv[] = {name, nullptr};
+    QCoreApplication application(argc, argv);
+    Far far;
+    LocalViewsOptions options;
+    options.tick = std::chrono::hours(1);
+    LocalViews views(far.responder, options);
+    int ticks = 0;
+    QObject::connect(&views, &LocalViews::ticked, [&ticks] { ++ticks; });
+
+    // An hour apart: none comes. Then five milliseconds apart: they come,
+    // and the one that was waiting an hour does not have to be waited for.
+    views.Start();
+    QTest::qWait(60);
+    const int ticks_an_hour_apart = ticks;
+    views.SetTick(std::chrono::milliseconds(5));
+    QTest::qWait(200);
+    const int ticks_five_milliseconds_apart = ticks;
+    views.SetTick(std::chrono::hours(1));
+    QTest::qWait(60);
+
+    CHECK(ticks_an_hour_apart == 0);
+    CHECK(ticks_five_milliseconds_apart >= 5);
+    CHECK(ticks == ticks_five_milliseconds_apart);
+}
+
+TEST_CASE("a longer wait between ticks, set while a log is being read, does not hold the reading up") {
+    int argc = 1;
+    char name[] = "taildex_qt_tests";
+    char* argv[] = {name, nullptr};
+    QCoreApplication application(argc, argv);
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 20'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options;
+    options.tick = std::chrono::milliseconds(5);
+    options.work_for = std::chrono::milliseconds(1);
+    options.budget = DriveBudget{4'096, 4'096};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    views.Tick();
+    const bool done_after_one = views.HasNothingToDo();
+    views.Start();
+    views.SetTick(std::chrono::hours(1));
+    for (int turn = 0; turn < 2'000 && !views.HasNothingToDo(); ++turn) QTest::qWait(1);
+
+    CHECK_FALSE(done_after_one);
+    CHECK(views.HasNothingToDo());
+    CHECK(model->rowCount() == 20'000);
+}
+
+TEST_CASE("how long a tick works can be changed while it runs") {
+    Far far;
+    std::string lines;
+    for (int line = 0; line < 20'000; ++line) lines += "I line " + std::to_string(line) + "\n";
+    far.sources[0]->Append(lines);
+    LocalViewsOptions options = Local::Options();
+    options.budget = DriveBudget{4'096, 4'096};
+    LocalViews views(far.responder, options);
+    const std::unique_ptr<ViewListModel> model(views.NewModel(nullptr));
+
+    // One drive a tick reads a little of it. A tick that may work for a
+    // minute reads the rest.
+    views.Tick();
+    const bool done_with_one_drive = views.HasNothingToDo();
+    views.SetWorkFor(std::chrono::minutes(1));
+    views.Tick();
+    views.Tick();
+
+    CHECK_FALSE(done_with_one_drive);
+    CHECK(views.HasNothingToDo());
+    CHECK(model->rowCount() == 20'000);
+}
+
 TEST_CASE("when a tick leaves nothing to do the model holds all of its view, and a page the last counts") {
     Far far;
     std::string lines;

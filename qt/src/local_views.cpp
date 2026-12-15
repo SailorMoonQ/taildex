@@ -61,6 +61,17 @@ void LocalViews::SetTicking(Ticking ticking) {
 
 void LocalViews::SetBudget(const DriveBudget& budget) { options_.budget = budget; }
 
+void LocalViews::SetTick(std::chrono::milliseconds tick) {
+    options_.tick = tick;
+
+    // While something is behind the timer runs with no wait at all, and the
+    // tick that finds nothing left to do puts the new wait in.
+    const bool is_waiting_its_turn = timer_.intervalAsDuration() != std::chrono::milliseconds(0);
+    if (is_waiting_its_turn) timer_.setInterval(tick);
+}
+
+void LocalViews::SetWorkFor(std::chrono::milliseconds work_for) { options_.work_for = work_for; }
+
 void LocalViews::Tick() {
     QElapsedTimer worked;
     worked.start();
