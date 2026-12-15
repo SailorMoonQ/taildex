@@ -119,8 +119,8 @@ runs of consecutive lines of one stream, packed in blocks. A view of one
 stream is one run however long the stream grows and costs nothing on top of
 its index; streams whose records alternate line by line cost about two bytes
 a row more. Several streams are put in order of time; see
-[Several streams in one view](#several-streams-in-one-view). Filtering is the
-next step.
+[Several streams in one view](#several-streams-in-one-view). A view with a
+filter stands on the session's own; see [Filtered views](#filtered-views).
 
 **Session** is what a caller uses: add a stream, call `Poll` on every tick,
 ask for rows by number. Index encoding, truncation, merging and incremental
@@ -146,11 +146,13 @@ two such states:
 | a larger end row | the rows in between were added at the end |
 | a larger first row | the rows before it are gone |
 
-Nothing is kept for whoever is looking. Any number of them can look at one
-view, each at its own pace, in the same process or across a wire, and one
-that goes away leaves nothing behind. Every answer says which generation it
-is of, so one that arrives late is known for what it is, and rows asked for
-by a generation that is gone are not given.
+Nothing is kept in a session for whoever is looking. Any number of them can
+look at its view, each at its own pace, in the same process or across a wire,
+and one that goes away leaves nothing behind. Every answer says which
+generation it is of, so one that arrives late is known for what it is, and
+rows asked for by a generation that is gone are not given. The one thing that
+is kept for somebody is a filter's choice of rows, and that is an object of
+their own; see [Filtered views](#filtered-views).
 
 Everything that would change a view in the middle starts a new generation
 instead: the view empties and fills again, every stream read from its start.
@@ -193,6 +195,50 @@ time. So a stream is read exactly as fast as its rows can be placed, and no
 more than a slice of any stream is ever read ahead of the view, however far
 apart the streams' times are. No time is kept: the index hands each record's
 time on as it reads the line, and it is gone once the record is placed.
+
+## Filtered views
+
+A session shows every row of its streams. A filtered view shows the rows a
+filter chooses, in the same order. Several can be made on one session; the
+session does no extra work for them.
+
+A filtered view remembers which rows it chose, so unlike a session it holds
+something on behalf of one user. Whoever constructs it owns it and destroys it
+when it is no longer needed. It is driven by calls that examine the session's
+rows in order, up to a budget: one unit for each row examined and one for each
+byte of text read. Until it has examined every row it is incomplete but
+usable. Its budget is separate from the session's.
+
+Rows are only added at its end, and it reports where it stands as a session
+does. Changing the filter, and the session starting a new generation, each
+give the view a new generation and empty it. Generation numbers come from the
+session, which never repeats one, and the session says how far they have got
+so that a session replacing it can start higher.
+
+**A filter is applied to a record as a whole.** Either every row of the
+record is in the view or none is. Three conditions must all hold:
+
+| Condition | Holds when |
+| --- | --- |
+| levels | the record's level is switched on |
+| streams left out | the record's stream is not in the list; streams not in the list are shown, including ones added afterwards |
+| words | each entry occurs in the text of at least one row of the record |
+
+Text means what reading a row returns. An entry is matched literally; the
+comparison ignores the case of the letters A to Z and of no others.
+
+**The record at the end.** The session may still add rows to its last record,
+and a view cannot remove or insert rows. If that record already satisfies the
+filter, its rows are in the view and later rows are added. If it does not,
+the view does not decide yet: it decides when the record can no longer grow,
+or when a new row makes it satisfy the filter, in which case all its rows are
+added together. Rows of a record that the session placed away from the rest
+of it are treated as a separate record.
+
+**Counts belong to the session, not to a view.** The session counts records
+by level and by stream as it places their first rows. They do not depend on
+any filter, they include the last record, and each answer states which view
+state it describes.
 
 ## What a line is
 
@@ -322,7 +368,7 @@ cut falls inside is not put back together.
 | 1 (done) | Source and LineIndex | Property tests and fuzzing pass; bytes per line and indexing speed are measured and published |
 | 2 (done) | Format, the built-in formats, levels and timestamps, record folding, text cleaning | The format tables pass; fuzzing passes |
 | 3 (done) | View over one stream, follow, the change summary; then merging streams | Memory under the flood grows only with the line count; a minimal list model accepts the change summary |
-| 4 | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
+| 4 (done) | Filters, counts, incremental rebuild | A text filter finishes in budgeted slices while rows stay readable |
 | 5 | Qt adapter and an example program | The model passes Qt's model tester; the example stays flat in memory under the flood |
 | 6 | Documentation, interface review, 0.1.0 | Someone can wire up a log page from the README alone |
 
@@ -359,6 +405,22 @@ the same seconds, which interleave as finely as records can, are 4.4 bytes a
 row together, and four floods, whose records are a hundred lines long, 2.1.
 Four steady logs of a day each, 1.3 GiB and 20.7 million rows, are in the
 view 1.6 seconds after the session is made.
+
+Filling a filtered view over a log that is already in a session, a megabyte
+of budget a call:
+
+| A day of | By level | By a word |
+| --- | --- | --- |
+| the flood, 43.6 million rows, 924 MiB | 0.4 s | 3.7 s, 250 MiB of text a second |
+| the steady log, 5.2 million rows, 332 MiB | 0.1 s | 2.0 s, 170 MiB of text a second |
+
+A level filter reads no text, only what the index says of each line. A word
+filter reads every record's text until its words are found, and reads it all
+again each time the filter is changed, for each view. That is bound by the
+searching and not by the disk here: with the file dropped from the page cache
+first, the flood took 3.9 s instead of 3.7 (NVMe; a slower disk will show). What a filtered
+view holds is small beside the indexes: under a megabyte in every case above,
+and nothing to speak of when it lets everything through or nothing.
 
 Both the memory and the speed of a view depend on how many streams it has.
 A block of the view carries eight bytes for every stream, and the next row is
@@ -416,6 +478,15 @@ any number of streams up to four and any cutting of the reading into polls.
 Streams that go on being written are held to what can be promised of them:
 every line a row once, each stream in its own order, the view growing only at
 its end. The timeline is held to the same order kept a row at a time.
+
+A filtered view is held to its filter applied to all of the session's rows
+at once, by a filter written apart from the one under test: 300 rounds of
+random streams, filters and budgets, with streams growing, filters changing
+and streams replaced along the way. While it fills, a view must be the
+beginning of what it will be. A Qt list model of a filtered view of two
+streams runs under Qt's checker through the same kinds of change.
+The session's counts are checked against a recount from the rows at every
+step, and must be the same whatever views exist.
 
 Each built-in format is held to a table of lines and what they say. The lines
 were written by the loggers themselves (Python 3.10 `logging`, spdlog 1.9.2,

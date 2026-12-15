@@ -66,6 +66,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "format/format.h"
 #include "index/line_table.h"
@@ -112,15 +113,15 @@ struct LineSpan {
     format::Level level = format::Level::kNone;
 };
 
-// Told of every record the index sees begin, as it sees it: which line, and
-// the time its format read off that line, if it read one. The index keeps no
-// times; this is the one moment they are known without reading the line
-// again.
+// Told of every record the index sees begin, as it sees it: which line, how
+// severe, and the time its format read off that line, if it read one. The
+// index keeps no times; this is the one moment they are known without reading
+// the line again.
 class RecordSink {
  public:
     virtual ~RecordSink() = default;
 
-    virtual void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) = 0;
+    virtual void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, format::Level level) = 0;
 };
 
 // What one Advance() did.
@@ -160,6 +161,11 @@ class LineIndex {
 
     // The line at `line`, which must be below LineCount().
     [[nodiscard]] LineSpan Line(std::uint64_t line) const;
+
+    // The lines from `first_line` on, `line_count` of them or as many as there
+    // are. The way to go through many lines in order: far cheaper a line than
+    // asking for each.
+    [[nodiscard]] std::vector<LineSpan> Lines(std::uint64_t first_line, std::size_t line_count) const;
 
     // How many times the index has started over. A line number means the same
     // line only for as long as this does not move.

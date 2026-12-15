@@ -87,6 +87,38 @@ LineEntry LineTable::At(std::uint64_t line) const {
     return entry;
 }
 
+std::vector<LineEntry> LineTable::Entries(std::uint64_t first_line, std::size_t line_count) const {
+    std::vector<LineEntry> entries;
+    if (line_count == 0 || first_line >= Size()) return entries;
+
+    const std::uint64_t end_line = std::min<std::uint64_t>(Size(), first_line + line_count);
+    entries.reserve(static_cast<std::size_t>(end_line - first_line));
+
+    // The first is found the long way; each one after it starts where the
+    // one before it ended, until a block ends and the next is entered.
+    LineEntry entry = At(first_line);
+    entries.push_back(entry);
+    for (std::uint64_t line = first_line + 1; line < end_line; ++line) {
+        const std::uint64_t offset = entry.offset + entry.stride;
+        const auto block_index = static_cast<std::size_t>(line / kBlockLines);
+        const auto in_block = static_cast<std::size_t>(line % kBlockLines);
+
+        if (block_index == sealed_.size()) {
+            entry.stride = open_strides_[in_block];
+            entry.flags = open_flags_[in_block];
+        } else {
+            const Block& block = sealed_[block_index];
+            const std::uint8_t* const strides = block.packed.get();
+            entry.stride = LoadStride(strides + in_block * block.stride_width, block.stride_width);
+            entry.flags = strides[kBlockLines * block.stride_width + in_block];
+        }
+        entry.offset = offset;
+        entries.push_back(entry);
+    }
+
+    return entries;
+}
+
 std::uint64_t LineTable::EndOffset() const { return end_offset_; }
 
 void LineTable::Clear() {

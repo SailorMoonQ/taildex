@@ -84,13 +84,15 @@ class OneByteSource final : public taildex::Source {
 // Keeps what it is told.
 class ToldRecords final : public RecordSink {
  public:
-    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) override {
+    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, Level level) override {
         lines.push_back(line);
         times.push_back(time_nanos);
+        levels.push_back(level);
     }
 
     std::vector<std::uint64_t> lines;
     std::vector<std::optional<std::int64_t>> times;
+    std::vector<Level> levels;
 };
 
 const std::string kErrorWithTraceback =
@@ -144,6 +146,8 @@ TEST_CASE("whoever asks is told of each record as it begins, with the time its l
     CHECK(told.lines == std::vector<std::uint64_t>{0, 1, 4, 5, 6});
     CHECK(told.times == std::vector<std::optional<std::int64_t>>{python_time, python_time, std::nullopt,
                                                                     std::nullopt, python_time});
+    CHECK(told.levels ==
+          std::vector<Level>{Level::kInfo, Level::kError, Level::kNone, Level::kNone, Level::kInfo});
 }
 
 TEST_CASE("records are told once each, however the stream is read") {

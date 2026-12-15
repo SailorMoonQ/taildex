@@ -44,7 +44,8 @@ add_executable(taildex_tests
     synthetic_log_test.cpp
     timeline_test.cpp
     timestamp_test.cpp
-    version_test.cpp)
+    version_test.cpp
+    view_test.cpp)
 
 # One test starts a thread, to be a writer waiting on a FIFO.
 find_package(Threads REQUIRED)

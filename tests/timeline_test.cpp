@@ -26,6 +26,9 @@ class PlainOrder {
 
     [[nodiscard]] std::size_t RowCount() const { return rows_.size(); }
     [[nodiscard]] Place At(std::size_t row) const { return rows_[row]; }
+    [[nodiscard]] std::uint64_t LineCount(std::uint32_t stream) const {
+        return stream < next_line_.size() ? next_line_[stream] : 0;
+    }
 
     // The rows around `row` that are of its stream.
     [[nodiscard]] RunOfRows RunAt(std::size_t row) const {
@@ -193,6 +196,37 @@ TEST_CASE("a run is whole where one block of the timeline ends and the next begi
         REQUIRE(run.row_count == expected.row_count);
         REQUIRE(run.first.stream == expected.first.stream);
         REQUIRE(run.first.line == expected.first.line);
+    }
+}
+
+TEST_CASE("the row of a line of a stream is where that line was put") {
+    std::mt19937_64 random(23);
+
+    for (int round = 0; round < 4; ++round) {
+        const std::uint32_t stream_count = round % 2 == 0 ? 3 : 40;
+        Timeline timeline;
+        PlainOrder plain;
+        for (std::size_t run = 0; run < 6 * kRunsPerBlock + 31; ++run) {
+            // Stream 0 is left out of long stretches, so that whole blocks
+            // have no line of it.
+            const bool stretch_without_first = (run / 700) % 2 == 1;
+            const auto stream = static_cast<std::uint32_t>(
+                stretch_without_first ? 1 + random() % (stream_count - 1) : random() % stream_count);
+            const std::uint64_t line_count = 1 + random() % 3;
+            timeline.Append(stream, line_count);
+            plain.Append(stream, line_count);
+        }
+
+        // Every row, asked for by its stream and line, is itself.
+        for (std::size_t row = 0; row < plain.RowCount(); ++row) {
+            const Place place = plain.At(row);
+            INFO("round " << round << ", row " << row);
+            REQUIRE(timeline.RowOf(place.stream, place.line) == row);
+        }
+        for (std::uint32_t stream = 0; stream <= stream_count; ++stream) {
+            INFO("round " << round << ", stream " << stream);
+            REQUIRE(timeline.LineCount(stream) == plain.LineCount(stream));
+        }
     }
 }
 

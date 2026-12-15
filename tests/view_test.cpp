@@ -1,0 +1,687 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright The taildex Authors
+//
+// Filtered views. The streams are written in a format made for the purpose:
+// "t3 E text" begins a record at time 3 with level E (D, I, W or E), and any
+// other line carries a record on.
+//
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <random>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "format/format.h"
+#include "session/session.h"
+#include "session/view.h"
+#include "taildex/memory_source.h"
+
+using taildex::MemorySource;
+using taildex::format::Format;
+using taildex::format::Level;
+using taildex::format::ParsedLine;
+using taildex::session::Filter;
+using taildex::session::Row;
+using taildex::session::RowsRead;
+using taildex::session::Session;
+using taildex::session::StreamId;
+using taildex::session::StreamOptions;
+using taildex::session::View;
+using taildex::session::ViewState;
+
+namespace {
+
+constexpr std::size_t kNoBudget = std::numeric_limits<std::size_t>::max();
+constexpr std::size_t kEveryRow = std::numeric_limits<std::size_t>::max();
+
+// "t3 E text" begins a record at time 3, of level E.
+class LeveledFormat final : public Format {
+ public:
+    ParsedLine Parse(std::string_view line) const override {
+        ParsedLine parsed;
+        parsed.message = line;
+        if (line.size() < 4 || line[0] != 't' || line[1] < '0' || line[1] > '9' || line[2] != ' ') return parsed;
+
+        parsed.starts_record = true;
+        parsed.time_nanos = line[1] - '0';
+        if (line[3] == 'D') parsed.level = Level::kDebug;
+        if (line[3] == 'I') parsed.level = Level::kInfo;
+        if (line[3] == 'W') parsed.level = Level::kWarn;
+        if (line[3] == 'E') parsed.level = Level::kError;
+        return parsed;
+    }
+};
+
+// A session whose streams the test goes on writing to.
+struct Streams {
+    StreamId Add(std::string text) {
+        StreamOptions options;
+        options.format = std::make_shared<LeveledFormat>();
+        auto owned = std::make_unique<MemorySource>(std::move(text));
+        sources.push_back(owned.get());
+        return session.AddStream("stream", std::move(owned), std::move(options));
+    }
+
+    std::vector<MemorySource*> sources;
+    Session session;
+};
+
+Filter OnlyLevels(std::initializer_list<Level> levels) {
+    Filter filter;
+    filter.levels.fill(false);
+    for (const Level level : levels) filter.levels[static_cast<std::size_t>(level)] = true;
+
+    return filter;
+}
+
+Filter WithWords(std::vector<std::string> words) {
+    Filter filter;
+    filter.words = std::move(words);
+    return filter;
+}
+
+// A view's rows as "stream:text".
+std::vector<std::string> RowsOf(View& view) {
+    std::vector<std::string> rows;
+    for (const Row& row : view.ReadRows(view.State().generation, 0, kEveryRow).rows) {
+        rows.push_back(std::to_string(row.stream) + ":" + row.text);
+    }
+
+    return rows;
+}
+
+using Rows = std::vector<std::string>;
+
+std::string LowerAscii(std::string text) {
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+
+    return text;
+}
+
+// WHAT A FILTER LETS THROUGH, worked out from all of the session's rows at
+// once: the rows are grouped into records (a row begins one when it is a
+// record's first line or is of another stream than the row above), and a
+// record's rows are kept when its level is let through, its stream is not
+// left out, and every word is in the text of one of its rows.
+Rows Filtered(Session& session, const Filter& filter) {
+    const std::vector<Row> rows = session.ReadRows(session.State().generation, 0, kEveryRow).rows;
+
+    Rows kept;
+    std::size_t begin = 0;
+    while (begin < rows.size()) {
+        std::size_t end = begin + 1;
+        while (end < rows.size() && !rows[end].starts_record && rows[end].stream == rows[begin].stream) ++end;
+
+        bool passes = filter.levels[static_cast<std::size_t>(rows[begin].level)];
+        for (const StreamId left_out : filter.streams_left_out) {
+            if (left_out == rows[begin].stream) passes = false;
+        }
+        for (const std::string& word : filter.words) {
+            bool found = false;
+            for (std::size_t row = begin; row < end; ++row) {
+                if (LowerAscii(rows[row].text).find(LowerAscii(word)) != std::string::npos) found = true;
+            }
+            if (!found) passes = false;
+        }
+
+        for (std::size_t row = begin; passes && row < end; ++row) {
+            kept.push_back(std::to_string(rows[row].stream) + ":" + rows[row].text);
+        }
+        begin = end;
+    }
+
+    return kept;
+}
+
+void FillUp(Session& session, View& view) {
+    while (!session.Poll(kNoBudget).caught_up) {
+    }
+    while (!view.Advance(kNoBudget).caught_up) {
+    }
+}
+
+std::string RandomLeveledText(std::mt19937_64& random, std::size_t lines) {
+    constexpr std::string_view kLines[] = {
+        "t0 I alpha\n", "t1 E beta gamma\n", "t1 W alpha beta\n", "t2 D delta\n", "t3 E ALPHA\n",
+        "  under alpha\n", "  under gamma\n", "plain\n", "\n",
+    };
+
+    std::string text;
+    for (std::size_t i = 0; i < lines; ++i) text += kLines[random() % std::size(kLines)];
+
+    return text;
+}
+
+Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
+    constexpr std::string_view kWords[] = {"alpha", "beta", "GAMMA", "under", "t1", "zzz", ""};
+
+    Filter filter;
+    for (bool& level : filter.levels) level = random() % 4 != 0;
+    if (random() % 3 == 0) filter.streams_left_out.push_back(static_cast<StreamId>(random() % stream_count));
+    for (std::uint64_t words = random() % 3; words > 0; --words) {
+        filter.words.emplace_back(kWords[random() % std::size(kWords)]);
+    }
+
+    return filter;
+}
+
+bool IsPrefix(const Rows& shorter, const Rows& longer) {
+    return shorter.size() <= longer.size() && std::equal(shorter.begin(), shorter.end(), longer.begin());
+}
+
+}  // namespace
+
+TEST_CASE("a view with no filter is the session's rows") {
+    Streams streams;
+    streams.Add("t1 I a\n  under a\nt2 E b\n");
+    View view(streams.session, Filter{});
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I a", "0:  under a", "0:t2 E b"});
+}
+
+TEST_CASE("a level filter keeps the records of the levels let through, with the lines under them") {
+    Streams streams;
+    streams.Add("t1 I a\n  under a\nt2 E b\n  under b\n  more b\nt3 W c\nt4 E d\n");
+    View view(streams.session, OnlyLevels({Level::kError}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t2 E b", "0:  under b", "0:  more b", "0:t4 E d"});
+}
+
+TEST_CASE("a record of no level is let through only when no level is") {
+    Streams streams;
+    streams.Add("raw one\nt1 I a\n");
+    View no_level(streams.session, OnlyLevels({Level::kNone}));
+    View info(streams.session, OnlyLevels({Level::kInfo}));
+
+    FillUp(streams.session, no_level);
+    FillUp(streams.session, info);
+
+    CHECK(RowsOf(no_level) == Rows{"0:raw one"});
+    CHECK(RowsOf(info) == Rows{"0:t1 I a"});
+}
+
+TEST_CASE("a stream left out has no rows in the view, and a stream added later has") {
+    Streams streams;
+    streams.Add("t1 I a\nt3 I c\n");
+    streams.Add("t2 I x\n");
+    Filter filter;
+    filter.streams_left_out.push_back(0);
+    View view(streams.session, filter);
+    FillUp(streams.session, view);
+    const Rows before = RowsOf(view);
+
+    streams.Add("t9 I late\n");
+    FillUp(streams.session, view);
+
+    CHECK(before == Rows{"1:t2 I x"});
+    CHECK(RowsOf(view) == Rows{"1:t2 I x", "2:t9 I late"});
+}
+
+TEST_CASE("every word must be in the record, in any of its lines and in any order") {
+    Streams streams;
+    streams.Add(
+        "t1 I camera timeout\n"
+        "t2 I timeout\n  on the camera\n"
+        "t3 I camera\n"
+        "t4 I neither\n");
+    View view(streams.session, WithWords({"timeout", "camera"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I camera timeout", "0:t2 I timeout", "0:  on the camera"});
+}
+
+TEST_CASE("a word matches ASCII letters in either case, and other characters as written") {
+    Streams streams;
+    streams.Add("t1 I Timeout\nt2 I d\xC3\xA9lai\nt3 I D\xC3\x89LAI\n");
+    View ascii(streams.session, WithWords({"TIMEout"}));
+    View accented(streams.session, WithWords({"d\xC3\xA9lai"}));
+
+    FillUp(streams.session, ascii);
+    FillUp(streams.session, accented);
+
+    CHECK(RowsOf(ascii) == Rows{"0:t1 I Timeout"});
+    // The capital E with an accent is another character, and is not folded.
+    CHECK(RowsOf(accented) == Rows{"0:t2 I d\xC3\xA9lai"});
+}
+
+TEST_CASE("a word is looked for in the text a row shows, not in the escapes that coloured it") {
+    Streams streams;
+    streams.Add("t1 I \x1b[31mtime\x1b[0mout\nt2 I plain [31m here\n");
+    View word(streams.session, WithWords({"timeout"}));
+    View colour_code(streams.session, WithWords({"[31m"}));
+
+    FillUp(streams.session, word);
+    FillUp(streams.session, colour_code);
+
+    CHECK(RowsOf(word) == Rows{"0:t1 I timeout"});
+    CHECK(RowsOf(colour_code) == Rows{"0:t2 I plain [31m here"});
+}
+
+TEST_CASE("a word is a plain run of characters and no pattern") {
+    Streams streams;
+    streams.Add("t1 I a.c\nt2 I abc\n");
+    View view(streams.session, WithWords({"a.c"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I a.c"});
+}
+
+TEST_CASE("no words, and an empty word, let every record through") {
+    Streams streams;
+    streams.Add("t1 I a\nt2 I b\n");
+    View none(streams.session, WithWords({}));
+    View empty(streams.session, WithWords({""}));
+
+    FillUp(streams.session, none);
+    FillUp(streams.session, empty);
+
+    CHECK(RowsOf(none).size() == 2);
+    CHECK(RowsOf(empty).size() == 2);
+}
+
+TEST_CASE("a word is found in a record's line that comes after a line that was cut") {
+    // The second line is longer than a line may be and is cut in pieces. The
+    // lines of a record are read in one go up to such a line, a piece at a
+    // time through it, and in one go again after it.
+    StreamOptions options;
+    options.format = std::make_shared<LeveledFormat>();
+    options.max_line_bytes = 40;
+    Session session;
+    session.AddStream(
+        "stream",
+        std::make_unique<MemorySource>(
+            "t1 I first line\n"
+            "  " + std::string(100, 'x') + " middle " + std::string(30, 'y') + "\n"
+            "  the needle is down here\n"
+            "t2 I another record\n"),
+        options);
+    View after_the_cut(session, WithWords({"needle"}));
+    View in_a_piece(session, WithWords({"middle"}));
+
+    FillUp(session, after_the_cut);
+    FillUp(session, in_a_piece);
+
+    // Six rows: the first line, four pieces of the long one, the last line.
+    CHECK(after_the_cut.State().end_row == 6);
+    CHECK(in_a_piece.State().end_row == 6);
+}
+
+TEST_CASE("a word is found at the end of a record longer than is read at a time") {
+    // Fifty lines of thirty thousand bytes: a megabyte and a half of record.
+    std::string record = "t1 I a very long record\n";
+    for (int line = 0; line < 50; ++line) record += "  " + std::string(30'000, 'x') + "\n";
+    record += "  needle\nt2 I next\n";
+    Streams streams;
+    streams.Add(record);
+    View view(streams.session, WithWords({"needle"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(view.State().end_row == 52);
+}
+
+TEST_CASE("a record that does not pass yet waits for its lines, and goes in whole when one makes it pass") {
+    Streams streams;
+    streams.Add("t1 I first line\n");
+    View view(streams.session, WithWords({"needle"}));
+    FillUp(streams.session, view);
+    const Rows before = RowsOf(view);
+
+    streams.sources[0]->Append("  with a needle in it\n");
+    FillUp(streams.session, view);
+
+    CHECK(before.empty());
+    CHECK(RowsOf(view) == Rows{"0:t1 I first line", "0:  with a needle in it"});
+}
+
+TEST_CASE("a record that passed takes the lines that come later") {
+    Streams streams;
+    streams.Add("t1 I a needle\n");
+    View view(streams.session, WithWords({"needle"}));
+    FillUp(streams.session, view);
+
+    streams.sources[0]->Append("  more of it\n  and more\n");
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I a needle", "0:  more of it", "0:  and more"});
+}
+
+TEST_CASE("a record that never passes is left out once another follows it") {
+    Streams streams;
+    streams.Add("t1 I hay\n");
+    View view(streams.session, WithWords({"needle"}));
+    FillUp(streams.session, view);
+    const ViewState while_it_waits = view.State();
+
+    streams.sources[0]->Append("t2 I a needle\n");
+    FillUp(streams.session, view);
+
+    // While it waits there is nothing more to do, and the view says so.
+    CHECK(while_it_waits.end_row == 0);
+    CHECK(while_it_waits.caught_up);
+    CHECK(RowsOf(view) == Rows{"0:t2 I a needle"});
+}
+
+TEST_CASE("lines placed apart from their record are filtered as a group of their own") {
+    Streams streams;
+    streams.Add("t1 I first line\n");
+    streams.Add("");
+    View view(streams.session, WithWords({"needle"}));
+    FillUp(streams.session, view);
+    streams.sources[1]->Append("t2 I another stream\n");
+    FillUp(streams.session, view);
+
+    // The rest of the first record is read after the other stream's row.
+    streams.sources[0]->Append("  with a needle in it\n");
+    FillUp(streams.session, view);
+
+    // The late line passes by itself and does not bring back the line above.
+    CHECK(RowsOf(view) == Rows{"0:  with a needle in it"});
+}
+
+TEST_CASE("a view is what its filter lets through of the session, however both are driven") {
+    std::mt19937_64 random(91);
+
+    for (int round = 0; round < 300; ++round) {
+        const std::size_t stream_count = 1 + random() % 3;
+        Streams streams;
+        for (std::size_t i = 0; i < stream_count; ++i) streams.Add(RandomLeveledText(random, random() % 10));
+        Filter filter = RandomFilter(random, stream_count);
+        View view(streams.session, filter);
+
+        for (int step = 0; step < 60; ++step) {
+            const std::uint64_t what = random() % 10;
+            if (what < 3) {
+                streams.sources[random() % stream_count]->Append(RandomLeveledText(random, random() % 4));
+            } else if (what < 6) {
+                streams.session.Poll(random() % 80);
+            } else if (what == 6 && random() % 4 == 0) {
+                filter = RandomFilter(random, stream_count);
+                view.SetFilter(filter);
+            } else if (what == 7 && random() % 8 == 0) {
+                // The session is made to look at once. Between a stream being
+                // replaced and the next look, an index is of text that is no
+                // longer there, and no view of it can be held to anything.
+                streams.sources[random() % stream_count]->Replace(RandomLeveledText(random, random() % 6));
+                streams.session.Poll(random() % 80);
+            } else {
+                view.Advance(random() % 60);
+
+                // While it fills, a view is the beginning of what it will be.
+                const Rows in_view = RowsOf(view);
+                const Rows expected = Filtered(streams.session, filter);
+                INFO("round " << round << ", step " << step);
+                CAPTURE(in_view, expected);
+                REQUIRE(IsPrefix(in_view, expected));
+            }
+        }
+
+        FillUp(streams.session, view);
+        INFO("round " << round);
+        REQUIRE(RowsOf(view) == Filtered(streams.session, filter));
+    }
+}
+
+TEST_CASE("a view fills a budget at a time and can be read while it does") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 500; ++record) text += record % 5 == 0 ? "t1 E wanted\n" : "t1 I other\n";
+    streams.Add(text);
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View view(streams.session, OnlyLevels({Level::kError}));
+
+    const ViewState after_one = view.Advance(100);
+    const Rows rows_after_one = RowsOf(view);
+    int calls = 1;
+    ViewState state = after_one;
+    while (!state.caught_up) {
+        state = view.Advance(100);
+        ++calls;
+    }
+
+    // Five hundred rows, a hundred a call.
+    CHECK_FALSE(after_one.caught_up);
+    CHECK(rows_after_one.size() == 20);
+    CHECK(calls == 5);
+    CHECK(RowsOf(view).size() == 100);
+}
+
+TEST_CASE("a text filter pays for the text it reads, and a level filter reads none") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 200; ++record) text += "t1 I a line of fifty characters to be searched...\n";
+    streams.Add(text);
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View by_level(streams.session, OnlyLevels({Level::kInfo}));
+    View by_word(streams.session, WithWords({"searched"}));
+
+    const ViewState level_state = by_level.Advance(200);
+    const ViewState word_state = by_word.Advance(200);
+
+    // A budget of 200 is 200 rows looked at by level, and three or four when
+    // each row's fifty bytes of text are read as well.
+    CHECK(level_state.end_row == 200);
+    CHECK(word_state.end_row < 10);
+}
+
+TEST_CASE("filling a view takes nothing from reading the streams") {
+    Streams streams;
+    streams.Add("t1 I a\n");
+    View view(streams.session, WithWords({"a"}));
+    FillUp(streams.session, view);
+
+    streams.sources[0]->Append("t2 I b\nt3 I a\n");
+    const ViewState session_state = streams.session.Poll(kNoBudget);
+    const ViewState untouched = view.State();
+    view.Advance(kNoBudget);
+
+    CHECK(session_state.end_row == 3);
+    CHECK(untouched.end_row == 1);
+    CHECK(view.State().end_row == 2);
+}
+
+TEST_CASE("another filter is another generation, filled from the front") {
+    Streams streams;
+    streams.Add("t1 I a\nt2 E b\n");
+    View view(streams.session, OnlyLevels({Level::kInfo}));
+    FillUp(streams.session, view);
+    const ViewState before = view.State();
+
+    view.SetFilter(OnlyLevels({Level::kError}));
+    const ViewState emptied = view.State();
+    const RowsRead stale = view.ReadRows(before.generation, 0, kEveryRow);
+    FillUp(streams.session, view);
+
+    CHECK(emptied.generation != before.generation);
+    CHECK(emptied.end_row == 0);
+    CHECK_FALSE(emptied.caught_up);
+    CHECK(stale.stale);
+    CHECK(stale.rows.empty());
+    CHECK(RowsOf(view) == Rows{"0:t2 E b"});
+}
+
+TEST_CASE("the session's view and every view on it have generations of their own, through everything") {
+    taildex::session::SessionOptions options;
+    options.first_generation = 500;
+    Session session(options);
+    StreamOptions stream_options;
+    stream_options.format = std::make_shared<LeveledFormat>();
+    auto owned = std::make_unique<MemorySource>("t1 I a\n");
+    MemorySource* const source = owned.get();
+    session.AddStream("stream", std::move(owned), stream_options);
+    std::set<std::uint64_t> seen;
+    seen.insert(session.Poll(kNoBudget).generation);
+
+    View first(session, Filter{});
+    View second(session, Filter{});
+    seen.insert(first.Advance(kNoBudget).generation);
+    seen.insert(second.Advance(kNoBudget).generation);
+    first.SetFilter(OnlyLevels({Level::kInfo}));
+    seen.insert(first.Advance(kNoBudget).generation);
+    source->Replace("t2 E b\n");
+    seen.insert(session.Poll(kNoBudget).generation);
+    seen.insert(first.Advance(kNoBudget).generation);
+    seen.insert(second.Advance(kNoBudget).generation);
+
+    // The session twice, the first view three times, the second twice.
+    CHECK(seen.size() == 7);
+    CHECK(*seen.begin() == 500);
+}
+
+TEST_CASE("a session that takes another's place, views and all, shares no generation with it") {
+    std::set<std::uint64_t> of_the_first;
+    std::uint64_t first_ended_at = 0;
+    {
+        Streams streams;
+        streams.Add("t1 I a\nt2 E b\n");
+        View view(streams.session, Filter{});
+        of_the_first.insert(streams.session.Poll(kNoBudget).generation);
+        of_the_first.insert(view.Advance(kNoBudget).generation);
+        view.SetFilter(OnlyLevels({Level::kError}));
+        of_the_first.insert(view.Advance(kNoBudget).generation);
+        view.SetFilter(Filter{});
+        of_the_first.insert(view.Advance(kNoBudget).generation);
+        first_ended_at = streams.session.LastGeneration();
+    }
+
+    // Whoever made the first makes the next above where it ended.
+    taildex::session::SessionOptions options;
+    options.first_generation = first_ended_at + 1;
+    Session second(options);
+    second.AddStream("stream", std::make_unique<MemorySource>("t1 I a\n"), StreamOptions{});
+    View view(second, Filter{});
+    const std::uint64_t session_generation = second.Poll(kNoBudget).generation;
+    const std::uint64_t view_generation = view.Advance(kNoBudget).generation;
+
+    CHECK(of_the_first.size() == 4);
+    CHECK(of_the_first.count(session_generation) == 0);
+    CHECK(of_the_first.count(view_generation) == 0);
+    CHECK(session_generation != view_generation);
+}
+
+TEST_CASE("the counts of a session are the same whatever views stand on it") {
+    Streams streams;
+    streams.Add("t1 I a\n  under a\nt2 E b\nt3 E c\n");
+    const auto errors = static_cast<std::size_t>(Level::kError);
+    streams.session.Poll(kNoBudget);
+    const std::uint64_t before_any_view = streams.session.CountsSoFar().by_level[errors];
+
+    View by_level(streams.session, OnlyLevels({Level::kInfo}));
+    View by_word(streams.session, WithWords({"nothing has this"}));
+    FillUp(streams.session, by_level);
+    FillUp(streams.session, by_word);
+    by_level.SetFilter(Filter{});
+    FillUp(streams.session, by_level);
+
+    CHECK(before_any_view == 2);
+    CHECK(streams.session.CountsSoFar().by_level[errors] == 2);
+    CHECK(streams.session.CountsSoFar().by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+}
+
+TEST_CASE("when the session starts over, a view is stale until it is advanced, and then starts over too") {
+    Streams streams;
+    streams.Add("t1 I a\nt2 I b\n");
+    View view(streams.session, Filter{});
+    FillUp(streams.session, view);
+    const ViewState before = view.State();
+
+    streams.sources[0]->Replace("t5 I new\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    const RowsRead before_advancing = view.ReadRows(before.generation, 0, kEveryRow);
+    const ViewState state_before_advancing = view.State();
+    while (!view.Advance(kNoBudget).caught_up) {
+    }
+
+    CHECK(before_advancing.stale);
+    CHECK(before_advancing.rows.empty());
+    CHECK_FALSE(state_before_advancing.caught_up);
+    CHECK(view.State().generation != before.generation);
+    CHECK(RowsOf(view) == Rows{"0:t5 I new"});
+}
+
+TEST_CASE("the record of a view's row is its rows in the view") {
+    Streams streams;
+    streams.Add("t1 I a\nt2 E b\n  under b\n  more b\nt3 I c\nt4 E d\n");
+    View view(streams.session, OnlyLevels({Level::kError}));
+    FillUp(streams.session, view);
+    const std::uint64_t generation = view.State().generation;
+
+    const auto of_a_middle_row = view.RecordOf(generation, 1);
+    const auto of_the_last = view.RecordOf(generation, 3);
+
+    REQUIRE(of_a_middle_row.has_value());
+    CHECK(of_a_middle_row->first_row == 0);
+    CHECK(of_a_middle_row->row_count == 3);
+    REQUIRE(of_the_last.has_value());
+    CHECK(of_the_last->first_row == 3);
+    CHECK(of_the_last->row_count == 1);
+    CHECK_FALSE(view.RecordOf(generation, 4).has_value());
+    CHECK_FALSE(view.RecordOf(generation + 1, 0).has_value());
+}
+
+TEST_CASE("a row of a view is numbered in the view and says which line of which stream it is") {
+    Streams streams;
+    streams.Add("t1 I a\nt2 E b\nt3 I c\nt4 E d\n");
+    View view(streams.session, OnlyLevels({Level::kError}));
+    FillUp(streams.session, view);
+
+    const RowsRead read = view.ReadRows(view.State().generation, 1, 5);
+
+    REQUIRE(read.rows.size() == 1);
+    CHECK(read.rows[0].row == 1);
+    CHECK(read.rows[0].line == 3);
+    CHECK(read.rows[0].text == "t4 E d");
+    CHECK(read.rows[0].level == Level::kError);
+}
+
+TEST_CASE("a view that lets everything through, or nothing, holds next to nothing") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 20'000; ++record) text += "t1 I a line\n";
+    streams.Add(text);
+    View everything(streams.session, Filter{});
+    View nothing(streams.session, OnlyLevels({Level::kFatal}));
+
+    FillUp(streams.session, everything);
+    FillUp(streams.session, nothing);
+
+    // One run each, and the few lines of the index kept while going through it.
+    CHECK(everything.State().end_row == 20'000);
+    CHECK(nothing.State().end_row == 0);
+    CHECK(everything.MemoryBytes() < 64 * 1024);
+    CHECK(nothing.MemoryBytes() < 64 * 1024);
+}
+
+TEST_CASE("a view that lets every other record through costs a few bytes a row") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 100'000; ++record) text += record % 2 == 0 ? "t1 I a\n" : "t1 E b\n";
+    streams.Add(text);
+    View view(streams.session, OnlyLevels({Level::kError}));
+
+    FillUp(streams.session, view);
+
+    // A run of one row left out and a run of one let through, two bytes each.
+    CHECK(view.State().end_row == 50'000);
+    CHECK(static_cast<double>(view.MemoryBytes()) / 100'000.0 < 3.0);
+}

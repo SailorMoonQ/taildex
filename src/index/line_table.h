@@ -42,6 +42,11 @@ class LineTable {
     // The line at `line`, which must be below Size().
     [[nodiscard]] LineEntry At(std::uint64_t line) const;
 
+    // The lines from `first_line` on, `line_count` of them or as many as there
+    // are. Going through lines in order this way adds each stride once; At()
+    // adds up a block's strides for every line it is asked for.
+    [[nodiscard]] std::vector<LineEntry> Entries(std::uint64_t first_line, std::size_t line_count) const;
+
     // Where the next line to be appended starts.
     [[nodiscard]] std::uint64_t EndOffset() const;
 

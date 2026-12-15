@@ -81,6 +81,42 @@ RunOfRows Timeline::RunAt(std::uint64_t row) const {
     return rows;
 }
 
+std::uint64_t Timeline::LineCount(std::uint32_t stream) const {
+    return stream < lines_placed_.size() ? lines_placed_[stream] : 0;
+}
+
+std::uint64_t Timeline::RowOf(std::uint32_t stream, std::uint64_t line) const {
+    // The last block before which no more than `line` lines of the stream
+    // came: the line is in it, or the stream has no line in it and the line is
+    // in a later one, which the search below rules out by taking the last.
+    std::size_t block = sealed_.size();
+    if (line < LinesBefore(sealed_.size(), stream)) {
+        std::size_t low = 0;
+        std::size_t high = sealed_.size();
+        while (high - low > 1) {
+            const std::size_t middle = low + (high - low) / 2;
+            if (LinesBefore(middle, stream) <= line) {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        block = low;
+    }
+
+    std::uint64_t row = FirstRow(block);
+    std::uint64_t lines_before = LinesBefore(block, stream);
+    for (std::size_t index = 0;; ++index) {
+        const Run run = RunIn(block, index);
+        if (run.stream == stream) {
+            if (line < lines_before + run.line_count) return row + (line - lines_before);
+
+            lines_before += run.line_count;
+        }
+        row += run.line_count;
+    }
+}
+
 void Timeline::Clear() {
     sealed_.clear();
     packed_bytes_ = 0;

@@ -35,6 +35,10 @@ struct Segment {
     std::uint64_t line_count = 0;
     // What it is ordered by: its record's time.
     std::int64_t time = kBeforeEverything;
+    // Its first line begins a record, of this level. Lines read after their
+    // record was placed begin none.
+    bool begins_record = false;
+    format::Level level = format::Level::kNone;
 };
 
 // The records one read of a stream saw begin.
@@ -43,10 +47,11 @@ class NewRecords final : public index::RecordSink {
     struct Start {
         std::uint64_t line = 0;
         std::optional<std::int64_t> time_nanos;
+        format::Level level = format::Level::kNone;
     };
 
-    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos) override {
-        starts_.push_back({line, time_nanos});
+    void OnRecord(std::uint64_t line, std::optional<std::int64_t> time_nanos, format::Level level) override {
+        starts_.push_back({line, time_nanos, level});
     }
 
     [[nodiscard]] const std::vector<Start>& Starts() const { return starts_; }
@@ -101,7 +106,7 @@ struct Session::Stream {
         // view.
         const std::uint64_t first_start = starts.empty() ? end_line : starts.front().line;
         if (first_start > lines_segmented) {
-            waiting.push_back({first_start - lines_segmented, kBeforeEverything});
+            waiting.push_back({first_start - lines_segmented, kBeforeEverything, false, format::Level::kNone});
         }
 
         for (std::size_t i = 0; i < starts.size(); ++i) {
@@ -109,7 +114,7 @@ struct Session::Stream {
 
             // A record that gave no time goes with the one before it.
             if (starts[i].time_nanos) last_time = *starts[i].time_nanos;
-            waiting.push_back({next_start - starts[i].line, last_time});
+            waiting.push_back({next_start - starts[i].line, last_time, true, starts[i].level});
         }
 
         lines_segmented = end_line;
@@ -149,7 +154,16 @@ struct Session::Stream {
 
 Session::Session() = default;
 
-Session::Session(const SessionOptions& options) : generation_(options.first_generation) {}
+Session::Session(const SessionOptions& options)
+    : generation_(options.first_generation), last_generation_(options.first_generation) {}
+
+std::uint64_t Session::TakeGeneration() { return ++last_generation_; }
+
+const Timeline& Session::Rows() const { return timeline_; }
+
+const index::LineIndex& Session::IndexOf(StreamId stream) const { return streams_[stream]->index; }
+
+Source& Session::SourceOf(StreamId stream) { return *streams_[stream]->source; }
 
 Session::~Session() = default;
 
@@ -260,6 +274,16 @@ std::vector<StreamState> Session::Streams() const {
     return states;
 }
 
+Counts Session::CountsSoFar() const {
+    Counts counts = counts_;
+    counts.generation = generation_;
+    counts.end_row = timeline_.RowCount();
+    counts.by_stream.resize(streams_.size(), 0);
+    return counts;
+}
+
+std::uint64_t Session::LastGeneration() const { return last_generation_; }
+
 std::size_t Session::MemoryBytes() const {
     std::size_t bytes = timeline_.MemoryBytes();
     for (const std::unique_ptr<Stream>& stream : streams_) {
@@ -273,9 +297,10 @@ void Session::StartNewGeneration() {
     // No row can be kept, and no order either: the times the rows were placed
     // by are gone with the reading that gave them. Every stream is read again.
     timeline_.Clear();
+    counts_ = Counts{};
     for (const std::unique_ptr<Stream>& stream : streams_) stream->ForgetEverything();
 
-    ++generation_;
+    generation_ = TakeGeneration();
 }
 
 Row Session::ReadRow(std::uint64_t row) {
@@ -355,6 +380,11 @@ void Session::PlaceRows() {
         const Segment segment = earliest->waiting.front();
         earliest->waiting.pop_front();
         timeline_.Append(earliest->id, segment.line_count);
+        if (segment.begins_record) {
+            if (earliest->id >= counts_.by_stream.size()) counts_.by_stream.resize(std::size_t{earliest->id} + 1, 0);
+            ++counts_.by_level[static_cast<std::size_t>(segment.level)];
+            ++counts_.by_stream[earliest->id];
+        }
     }
 }
 

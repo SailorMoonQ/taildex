@@ -32,6 +32,22 @@ format::Level LevelIn(std::uint8_t flags) {
     return static_cast<format::Level>((flags >> kLevelShift) & kLevelMask);
 }
 
+// What a line of the table is to whoever asks for it.
+LineSpan SpanOf(const LineEntry& entry) {
+    const bool cut = (entry.flags & kCutFlag) != 0;
+    const bool carriage_return = (entry.flags & kCarriageReturnFlag) != 0;
+
+    // A cut line is all stride. Any other has its '\n' in the stride, and its
+    // '\r' too when it ended in one.
+    LineSpan span;
+    span.offset = entry.offset;
+    span.length = entry.stride - (cut ? 0U : 1U) - (carriage_return ? 1U : 0U);
+    span.cut = cut;
+    span.starts_record = (entry.flags & kRecordStartFlag) != 0;
+    span.level = LevelIn(entry.flags);
+    return span;
+}
+
 IndexOptions Normalized(IndexOptions options) {
     options.max_line_bytes = std::clamp(options.max_line_bytes, std::uint32_t{1}, kMaxLineBytesLimit);
     options.read_chunk_bytes = std::max(options.read_chunk_bytes, std::size_t{1});
@@ -101,20 +117,13 @@ void LineIndex::Restart() { StartOver(); }
 
 std::uint64_t LineIndex::LineCount() const { return table_.Size(); }
 
-LineSpan LineIndex::Line(std::uint64_t line) const {
-    const LineEntry entry = table_.At(line);
-    const bool cut = (entry.flags & kCutFlag) != 0;
-    const bool carriage_return = (entry.flags & kCarriageReturnFlag) != 0;
+LineSpan LineIndex::Line(std::uint64_t line) const { return SpanOf(table_.At(line)); }
 
-    // A cut line is all stride. Any other has its '\n' in the stride, and its
-    // '\r' too when it ended in one.
-    LineSpan span;
-    span.offset = entry.offset;
-    span.length = entry.stride - (cut ? 0U : 1U) - (carriage_return ? 1U : 0U);
-    span.cut = cut;
-    span.starts_record = (entry.flags & kRecordStartFlag) != 0;
-    span.level = LevelIn(entry.flags);
-    return span;
+std::vector<LineSpan> LineIndex::Lines(std::uint64_t first_line, std::size_t line_count) const {
+    std::vector<LineSpan> spans;
+    for (const LineEntry& entry : table_.Entries(first_line, line_count)) spans.push_back(SpanOf(entry));
+
+    return spans;
 }
 
 std::uint64_t LineIndex::Generation() const { return generation_; }
@@ -296,7 +305,7 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
         record_lines_ = 1;
         record_recognised_ = true;
         record_level_ = parsed.level;
-        if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), parsed.time_nanos);
+        if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), parsed.time_nanos, parsed.level);
         return static_cast<std::uint8_t>(kRecordStartFlag | LevelBits(record_level_));
     }
 
@@ -309,7 +318,7 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
     record_lines_ = 1;
     record_recognised_ = false;
     record_level_ = format::Level::kNone;
-    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt);
+    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt, format::Level::kNone);
     return kRecordStartFlag;
 }
 

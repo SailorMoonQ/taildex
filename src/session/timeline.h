@@ -61,6 +61,13 @@ class Timeline {
     // The run `row` is in; it must be below RowCount().
     [[nodiscard]] RunOfRows RunAt(std::uint64_t row) const;
 
+    // How many lines of `stream` are rows.
+    [[nodiscard]] std::uint64_t LineCount(std::uint32_t stream) const;
+
+    // The row that line `line` of `stream` is; `line` must be below
+    // LineCount(stream).
+    [[nodiscard]] std::uint64_t RowOf(std::uint32_t stream, std::uint64_t line) const;
+
     void Clear();
 
     // The bytes this holds on the heap, by its own count.

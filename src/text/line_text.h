@@ -16,6 +16,7 @@
 // not put back together: its first half is removed with the piece it is in,
 // and its second half is text in the next.
 //
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -23,6 +24,16 @@
 #include "taildex/source.h"
 
 namespace taildex::text {
+
+struct BytesRead {
+    std::string bytes;
+    // Why, when the source could not be read; `bytes` is then empty.
+    std::string error;
+};
+
+// `length` bytes of `source` from `offset`, or as many as it has: a source
+// may hand out less than it is asked for at a time, and less than there is.
+[[nodiscard]] BytesRead ReadBytes(Source& source, std::uint64_t offset, std::size_t length);
 
 struct LineText {
     std::string text;

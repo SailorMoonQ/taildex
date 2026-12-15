@@ -18,15 +18,16 @@ namespace {
 // The most bytes a character can lack, or have ahead of it.
 constexpr std::uint64_t kLongestRest = 3;
 
-struct Bytes {
-    std::string bytes;
-    std::string error;
-};
+LineText Failed(std::string error) {
+    LineText failed;
+    failed.error = std::move(error);
+    return failed;
+}
 
-// `length` bytes from `offset`, or as many as the source has: it may hand
-// out less than it is asked for, and less than there is.
-Bytes ReadBytes(Source& source, std::uint64_t offset, std::size_t length) {
-    Bytes read;
+}  // namespace
+
+BytesRead ReadBytes(Source& source, std::uint64_t offset, std::size_t length) {
+    BytesRead read;
     while (read.bytes.size() < length) {
         const Chunk chunk = source.Read(offset + read.bytes.size(), length - read.bytes.size());
         if (!chunk.error.empty()) {
@@ -42,18 +43,10 @@ Bytes ReadBytes(Source& source, std::uint64_t offset, std::size_t length) {
     return read;
 }
 
-LineText Failed(std::string error) {
-    LineText failed;
-    failed.error = std::move(error);
-    return failed;
-}
-
-}  // namespace
-
 LineText ReadLineText(Source& source, const index::LineIndex& index, std::uint64_t line) {
     const index::LineSpan span = index.Line(line);
 
-    Bytes own = ReadBytes(source, span.offset, span.length);
+    BytesRead own = ReadBytes(source, span.offset, span.length);
     if (!own.error.empty()) return Failed(std::move(own.error));
     std::string bytes = std::move(own.bytes);
 
@@ -62,7 +55,7 @@ LineText ReadLineText(Source& source, const index::LineIndex& index, std::uint64
     std::size_t given_away = 0;
     if (line > 0 && index.Line(line - 1).cut) {
         const std::uint64_t before = std::min(span.offset, kLongestRest);
-        const Bytes previous = ReadBytes(source, span.offset - before, static_cast<std::size_t>(before));
+        const BytesRead previous = ReadBytes(source, span.offset - before, static_cast<std::size_t>(before));
         if (!previous.error.empty()) return Failed(previous.error);
 
         given_away = std::min(MissingAtEnd(previous.bytes), ContinuationsAtStart(bytes));
@@ -71,7 +64,7 @@ LineText ReadLineText(Source& source, const index::LineIndex& index, std::uint64
     // The bytes a character lacks when this piece was cut inside it.
     if (span.cut) {
         const std::size_t missing = MissingAtEnd(bytes);
-        const Bytes next = ReadBytes(source, span.offset + span.length, missing);
+        const BytesRead next = ReadBytes(source, span.offset + span.length, missing);
         if (!next.error.empty()) return Failed(next.error);
 
         bytes.append(next.bytes.substr(0, std::min(missing, ContinuationsAtStart(next.bytes))));

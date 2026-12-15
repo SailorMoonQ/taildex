@@ -337,6 +337,115 @@ TEST_CASE("a row whose text cannot be read says why and keeps what the index kno
     CHECK(read.rows[0].level == Level::kError);
 }
 
+TEST_CASE("a session counts the records in its view, by level and by stream") {
+    Session session;
+    session.AddStream(
+        "first",
+        std::make_unique<MemorySource>(
+            "2026-12-14 07:40:29,782 - a - INFO - one\n"
+            "  under one\n"
+            "2026-12-14 07:40:29,783 - a - ERROR - two\n"
+            "Traceback (most recent call last):\n"
+            "2026-12-14 07:40:29,784 - a - ERROR - three\n"),
+        PythonOptions());
+    session.AddStream(
+        "second",
+        std::make_unique<MemorySource>("no timestamp here\n2026-12-14 07:40:29,785 - b - WARNING - four\n"),
+        PythonOptions());
+
+    const ViewState state = session.Poll(kNoBudget);
+    const taildex::session::Counts counts = session.CountsSoFar();
+
+    // Seven rows, five records: the lines under a record are not records.
+    CHECK(counts.generation == state.generation);
+    CHECK(counts.end_row == 7);
+    CHECK(counts.by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+    CHECK(counts.by_level[static_cast<std::size_t>(Level::kError)] == 2);
+    CHECK(counts.by_level[static_cast<std::size_t>(Level::kWarn)] == 1);
+    CHECK(counts.by_level[static_cast<std::size_t>(Level::kNone)] == 1);
+    CHECK(counts.by_stream == std::vector<std::uint64_t>{3, 2});
+}
+
+TEST_CASE("a record is counted when its first line is a row, the last one too") {
+    OneStream one("2026-12-14 07:40:29,782 - a - ERROR - the only record\n", PythonOptions());
+
+    one.session.Poll(kNoBudget);
+
+    CHECK(one.session.CountsSoFar().by_level[static_cast<std::size_t>(Level::kError)] == 1);
+}
+
+TEST_CASE("lines read after their record was placed are not counted as another record") {
+    Session session;
+    auto first = std::make_unique<MemorySource>("2026-12-14 07:40:29,782 - a - INFO - one\n");
+    auto second = std::make_unique<MemorySource>("");
+    MemorySource* const first_source = first.get();
+    MemorySource* const second_source = second.get();
+    session.AddStream("first", std::move(first), PythonOptions());
+    session.AddStream("second", std::move(second), PythonOptions());
+    session.Poll(kNoBudget);
+    second_source->Append("2026-12-14 07:40:29,783 - b - ERROR - two\n");
+    session.Poll(kNoBudget);
+
+    // The rest of the first record, read after the other stream's row.
+    first_source->Append("  under one\n");
+    const ViewState state = session.Poll(kNoBudget);
+    const taildex::session::Counts counts = session.CountsSoFar();
+
+    CHECK(state.end_row == 3);
+    CHECK(counts.by_level[static_cast<std::size_t>(Level::kInfo)] == 1);
+    CHECK(counts.by_stream == std::vector<std::uint64_t>{1, 1});
+}
+
+TEST_CASE("counts are of the rows the view has, at every step, and start again with a generation") {
+    std::mt19937_64 random(41);
+    OneStream one("", PythonOptions());
+
+    for (int step = 0; step < 300; ++step) {
+        const std::uint64_t what = random() % 10;
+        if (what < 5) {
+            one.source->Append(what % 2 == 0 ? "2026-12-14 07:40:29,782 - a - ERROR - e\n" : "  under\n");
+        } else if (what == 5) {
+            one.source->Replace("2026-12-14 07:40:29,782 - a - INFO - i\n");
+        } else {
+            one.session.Poll(random() % 90);
+
+            // Counted again from the rows themselves.
+            const taildex::session::Counts counts = one.session.CountsSoFar();
+            const RowsRead rows = one.session.ReadRows(counts.generation, 0, kEveryRow);
+            std::uint64_t errors = 0;
+            std::uint64_t records = 0;
+            for (const Row& row : rows.rows) {
+                if (row.starts_record) ++records;
+                if (row.starts_record && row.level == Level::kError) ++errors;
+            }
+
+            INFO("step " << step);
+            REQUIRE(counts.end_row == rows.rows.size());
+            REQUIRE(counts.by_level[static_cast<std::size_t>(Level::kError)] == errors);
+            REQUIRE(counts.by_stream == std::vector<std::uint64_t>{records});
+        }
+    }
+}
+
+TEST_CASE("a session says how far its generations got, so that the next one can start above") {
+    taildex::session::SessionOptions options;
+    options.first_generation = 10;
+    Session first(options);
+    auto owned = std::make_unique<MemorySource>("one\n");
+    MemorySource* const source = owned.get();
+    first.AddStream("app", std::move(owned), StreamOptions{});
+    const std::uint64_t at_the_start = first.LastGeneration();
+    first.Poll(kNoBudget);
+    source->Replace("two\n");
+    first.Poll(kNoBudget);
+    source->Replace("three\n");
+    const ViewState last_state = first.Poll(kNoBudget);
+
+    CHECK(at_the_start == 10);
+    CHECK(last_state.generation == 12);
+    CHECK(first.LastGeneration() == 12);
+}
+
 TEST_CASE("what a session holds for a flood grows with its lines and with nothing else") {
     const taildex::synth::GeneratedLog short_flood = taildex::synth::Generate(taildex::synth::FloodSpec(300));
     const taildex::synth::GeneratedLog long_flood = taildex::synth::Generate(taildex::synth::FloodSpec(1200));

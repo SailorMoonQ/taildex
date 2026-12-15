@@ -3,7 +3,7 @@
 //
 // taildex-bench-index - what indexing a log costs, and what it buys.
 //
-//   taildex-bench-index [packed|plain|streams|open|merged] [seconds, default 3600] [flood|steady]
+//   taildex-bench-index [packed|plain|streams|open|merged|filter] [seconds, default 3600] [flood|steady]
 //
 // It writes the log to a file of its own under the temporary directory, so
 // that the text is on disk and not in this process, and then measures one
@@ -30,6 +30,10 @@
 //            that their records interleave as finely as records can, and
 //            then one flood beside three steady logs
 //
+//   filter   what filtering a log that is already in a session costs: how
+//            long a view takes to fill and what it holds, by level, by a
+//            word that some records have, and by a word that none has
+//
 // One thing a run, because the resident memory of the second would be
 // measured on a heap the first had already grown.
 //
@@ -55,6 +59,7 @@
 #include "format/format.h"
 #include "index/line_index.h"
 #include "session/session.h"
+#include "session/view.h"
 #include "synth/synthetic_log.h"
 #include "taildex/file_source.h"
 #include "taildex/source.h"
@@ -386,18 +391,6 @@ int MeasureStreams() {
     return 0;
 }
 
-// Asks the kernel to forget the file's pages, so that the next read of it
-// comes from the disk. False when it could not be asked.
-bool DropFromPageCache(const std::string& path) {
-    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-
-    // Pages still waiting to be written cannot be dropped.
-    const bool asked = ::fsync(fd) == 0 && ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
-    ::close(fd);
-    return asked;
-}
-
 // Opens `log` through a session and reads it to its end.
 int OpenOnce(const LogFile& log, const char* what) {
     using namespace std::chrono_literals;
@@ -504,6 +497,71 @@ int MeasureMerged(int seconds, std::string_view shape) {
     return MergeOnce(mixed, "a flood beside three steady");
 }
 
+// Asks the kernel to forget the file's pages, so that the next read of it
+// comes from the disk. False when it could not be asked.
+bool DropFromPageCache(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+
+    // Pages still waiting to be written cannot be dropped.
+    const bool asked = ::fsync(fd) == 0 && ::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED) == 0;
+    ::close(fd);
+    return asked;
+}
+
+// Fills a view with `filter` over a session that has read its log, and says
+// how long that took and what the view holds.
+void FillOnce(taildex::session::Session& session, const LogFile& log, taildex::session::Filter filter, const char* what) {
+    constexpr std::size_t kAdvanceBudget = 1024 * 1024;
+
+    taildex::session::View view(session, std::move(filter));
+    const Clock::time_point started = Clock::now();
+    int calls = 1;
+    while (!view.Advance(kAdvanceBudget).caught_up) ++calls;
+    const double seconds = SecondsSince(started);
+
+    const double rows = static_cast<double>(log.Lines());
+    std::printf("%-26s %8.0f ms in %5d calls  (%.0f million rows/s, %.0f MiB/s of the log)\n", what, seconds * 1e3,
+                calls, rows / 1e6 / seconds, static_cast<double>(log.Bytes()) / kBytesPerMebibyte / seconds);
+    std::printf("%-26s %llu rows pass; the view holds %.1f KiB, %.3f bytes a row of the log\n", "",
+                static_cast<unsigned long long>(view.State().end_row),
+                static_cast<double>(view.MemoryBytes()) / 1024.0, static_cast<double>(view.MemoryBytes()) / rows);
+}
+
+int MeasureFilter(const LogFile& log) {
+    using namespace std::chrono_literals;
+
+    taildex::session::Session session;
+    taildex::session::StreamOptions options;
+    options.format = taildex::format::PythonLoggingFormat(0s);
+    session.AddStream("log", std::make_unique<FileSource>(log.Path()), options);
+    while (!session.Poll(kAdvanceBudgetBytes).caught_up) {
+    }
+
+    FillOnce(session, log, taildex::session::Filter{}, "no filter");
+
+    taildex::session::Filter errors;
+    errors.levels.fill(false);
+    errors.levels[static_cast<std::size_t>(taildex::format::Level::kError)] = true;
+    FillOnce(session, log, errors, "errors only");
+
+    // In about one stamped line in fifty.
+    taildex::session::Filter some_word;
+    some_word.words = {"depth 7"};
+    FillOnce(session, log, some_word, "a word some records have");
+
+    taildex::session::Filter absent_word;
+    absent_word.words = {"no such words anywhere"};
+    FillOnce(session, log, absent_word, "a word no record has");
+
+    // A word filter reads the whole log again, every time it is set. This is
+    // what that costs when the log is no longer in memory.
+    if (DropFromPageCache(log.Path())) {
+        FillOnce(session, log, absent_word, "the same, file dropped first");
+    }
+    return 0;
+}
+
 int MeasureOpen(const LogFile& log) {
     const int warm = OpenOnce(log, "open, file in page cache");
     if (warm != 0) return warm;
@@ -528,12 +586,12 @@ int main(int argc, char** argv) {
         const std::from_chars_result parsed = std::from_chars(text.data(), end, flood_seconds);
         if (parsed.ec != std::errc() || parsed.ptr != end) flood_seconds = 0;
     }
-    const bool known_way =
-        way == "packed" || way == "plain" || way == "streams" || way == "open" || way == "merged";
+    const bool known_way = way == "packed" || way == "plain" || way == "streams" || way == "open" ||
+                           way == "merged" || way == "filter";
     const bool known_shape = shape == "flood" || shape == "steady";
     if (argc > 4 || flood_seconds <= 0 || !known_way || !known_shape) {
         std::fprintf(stderr,
-                     "usage: taildex-bench-index [packed|plain|streams|open|merged] [seconds] [flood|steady]\n");
+                     "usage: taildex-bench-index [packed|plain|streams|open|merged|filter] [seconds] [flood|steady]\n");
         return kExitUsage;
     }
 
@@ -556,6 +614,7 @@ int main(int argc, char** argv) {
 
     if (way == "plain") return MeasurePlain(flood, lines_per_second);
     if (way == "open") return MeasureOpen(flood);
+    if (way == "filter") return MeasureFilter(flood);
 
     const int packed = MeasurePacked(flood, lines_per_second);
     return packed != 0 ? packed : MeasureRecords(flood, lines_per_second);

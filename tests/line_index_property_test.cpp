@@ -10,6 +10,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -105,4 +106,24 @@ TEST_CASE("an index of many thousand lines is the index of its text, however it 
     const std::string mismatch = Mismatch(index, text, rules);
     REQUIRE(mismatch == "");
     REQUIRE(index.LineCount() > 20'000);
+
+    // Gone through in order, from anywhere and for any length, the lines are
+    // the ones asked for one at a time.
+    for (int probe = 0; probe < 200; ++probe) {
+        const std::uint64_t first = random() % (index.LineCount() + 10);
+        const std::size_t count = random() % 700;
+        const std::vector<taildex::index::LineSpan> lines = index.Lines(first, count);
+
+        const std::uint64_t expected_count =
+            first >= index.LineCount() ? 0 : std::min<std::uint64_t>(count, index.LineCount() - first);
+        REQUIRE(lines.size() == expected_count);
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            const taildex::index::LineSpan one = index.Line(first + i);
+            INFO("line " << first + i);
+            REQUIRE(lines[i].offset == one.offset);
+            REQUIRE(lines[i].length == one.length);
+            REQUIRE(lines[i].cut == one.cut);
+            REQUIRE(lines[i].starts_record == one.starts_record);
+        }
+    }
 }

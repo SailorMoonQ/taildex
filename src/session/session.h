@@ -36,7 +36,10 @@
 // next session with row numbers of the last one in hand. A generation tells
 // the two apart only if no two sessions they can meet start at the same one,
 // so a session is told where to start (SessionOptions::first_generation); a
-// counter its maker keeps, or the time it was made, will do.
+// counter its maker keeps, or the time it was made, will do. A session and
+// the Views that stand on it (view.h) take their generations from one count,
+// and LastGeneration() says how far it got: a session that takes another's
+// place starts above that.
 //
 // SEVERAL STREAMS IN ONE VIEW are put in order of time, a record at a time: a
 // record and the lines under it stay together, and a record goes before
@@ -58,6 +61,7 @@
 // the order is waiting for, a slice at a time, so no more than a slice of any
 // stream is ever read ahead of the view.
 //
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -88,6 +92,19 @@ struct SessionOptions {
     // The generation the view starts at; see the top of this file. Each later
     // generation is one more.
     std::uint64_t first_generation = 1;
+};
+
+inline constexpr std::size_t kLevelCount = 7;
+
+// How many records are in the session's view. A record is counted when its
+// first line becomes a row, whatever any filter makes of it.
+struct Counts {
+    // Which view state the counts are of.
+    std::uint64_t generation = 0;
+    std::uint64_t end_row = 0;
+    // By format::Level, and by stream.
+    std::array<std::uint64_t, kLevelCount> by_level = {};
+    std::vector<std::uint64_t> by_stream;
 };
 
 // Where a view stands; see the top of this file.
@@ -147,6 +164,8 @@ struct StreamState {
     bool caught_up = false;
 };
 
+class View;
+
 class Session {
  public:
     Session();
@@ -175,11 +194,26 @@ class Session {
 
     [[nodiscard]] std::vector<StreamState> Streams() const;
 
+    [[nodiscard]] Counts CountsSoFar() const;
+
+    // The highest generation this session has given out, to its own view or
+    // to a View on it. The next session its maker makes should start above it.
+    [[nodiscard]] std::uint64_t LastGeneration() const;
+
     // The bytes the session holds on the heap, by its own count.
     [[nodiscard]] std::size_t MemoryBytes() const;
 
  private:
+    // A View stands on a session and reads it through the few things below.
+    friend class View;
+
     struct Stream;
+
+    // A generation no session view and no View of this session has had.
+    [[nodiscard]] std::uint64_t TakeGeneration();
+    [[nodiscard]] const Timeline& Rows() const;
+    [[nodiscard]] const index::LineIndex& IndexOf(StreamId stream) const;
+    [[nodiscard]] Source& SourceOf(StreamId stream);
 
     void StartNewGeneration();
     [[nodiscard]] Row ReadRow(std::uint64_t row);
@@ -194,6 +228,9 @@ class Session {
     std::vector<std::unique_ptr<Stream>> streams_;
     Timeline timeline_;
     std::uint64_t generation_ = 1;
+    // The last generation given out, to the session's view or to a View.
+    std::uint64_t last_generation_ = 1;
+    Counts counts_;
 };
 
 }  // namespace taildex::session
