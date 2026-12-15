@@ -480,8 +480,21 @@ What to know when you make it yours:
   page that reads the counts on every `heard()`, as `page.cpp` does, holds
   the last ones.
 - **The tick** is a tenth of a second when there is nothing to do, and works
-  for eight milliseconds at a time while there is; `LocalViewsOptions`, given
-  to `LocalViews` when it is made, has both.
+  for eight milliseconds at a time while there is. Both are set when the
+  `LocalViews` is made, as [examples/logview](examples/logview) does:
+
+<!-- from examples/logview/main.cpp -->
+```cpp
+    taildex::qt::LocalViewsOptions options;
+    options.tick = std::chrono::milliseconds(100);
+    options.work_for = std::chrono::milliseconds(8);
+    taildex::qt::LocalViews views(responder, options);
+```
+
+  A longer tick looks at the files less often, and new lines show that much
+  later; catching up with a log that was just opened is not slowed, because
+  ticks follow one another while there is something to do. Without Qt there
+  is no interval at all: `Poll()` runs when your own loop calls it.
 - **A last line with no newline yet is not a row.** It becomes one when its
   newline is written.
 - **Lifetimes.** The session outlives the responder, the responder outlives

@@ -104,7 +104,13 @@ int main(int argc, char** argv) {
     }
 
     taildex::Responder responder(session);
-    taildex::qt::LocalViews views(responder);
+
+    // How often the files are looked at when nothing is new, and how long a
+    // tick goes on working while something is. These are the defaults.
+    taildex::qt::LocalViewsOptions options;
+    options.tick = std::chrono::milliseconds(100);
+    options.work_for = std::chrono::milliseconds(8);
+    taildex::qt::LocalViews views(responder, options);
     taildex::qt::ViewListModel* model = views.NewModel(&views);
     taildex::qt::RowWindowModel rows(*model);
     logview::LogPage page(session, *model);
