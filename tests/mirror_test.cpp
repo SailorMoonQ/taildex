@@ -1044,17 +1044,54 @@ TEST_CASE("lists of more streams than are taken, or with names longer than are t
     CHECK(mirror.Streams().has_value());
 }
 
+TEST_CASE("a refusal's detail is kept, as much as the mirror keeps of one") {
+    MirrorOptions options = SmallOptions();
+    options.max_refusal_detail_bytes = 6;
+    ViewMirror mirror(kAsker, options);
+    Answer refused;
+    refused.id = Ask(mirror);
+    refused.what = Refused{Refusal::kBadMatcherArgument, "a pattern that does not compile"};
+
+    mirror.Accept(refused);
+
+    REQUIRE(mirror.WhyRefused().has_value());
+    CHECK(mirror.WhyRefused()->why == Refusal::kBadMatcherArgument);
+    CHECK(mirror.WhyRefused()->detail == "a patt");
+}
+
+TEST_CASE("a mirror that is refused has no view: what it held is gone, in another generation") {
+    ViewMirror mirror(kAsker, SmallOptions());
+    mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 3)));
+    const ViewState with_rows = mirror.State();
+    Answer refused;
+    refused.id = Ask(mirror);
+    refused.what = Refused{Refusal::kBadMatcherArgument, {}};
+
+    mirror.Accept(refused);
+    const ViewState after_refusal = mirror.State();
+    refused.id = Ask(mirror);
+    mirror.Accept(refused);
+
+    CHECK(with_rows.end_row == 3);
+    CHECK(after_refusal.end_row == 0);
+    CHECK(after_refusal.generation > with_rows.generation);
+    CHECK_FALSE(after_refusal.caught_up);
+    // Refused again with nothing held: nothing more to forget.
+    CHECK(mirror.State().generation == after_refusal.generation);
+}
+
 TEST_CASE("a refusal is said, until an answer to a later question comes") {
     ViewMirror mirror(kAsker, SmallOptions());
     Answer refused;
     refused.id = Ask(mirror);
-    refused.what = Refused{Refusal::kTooManyViews};
+    refused.what = Refused{Refusal::kTooManyViews, {}};
 
     mirror.Accept(refused);
-    const std::optional<Refusal> after_refusal = mirror.WhyRefused();
+    const std::optional<Refused> after_refusal = mirror.WhyRefused();
     mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 3)));
 
-    CHECK(after_refusal == Refusal::kTooManyViews);
+    REQUIRE(after_refusal.has_value());
+    CHECK(after_refusal->why == Refusal::kTooManyViews);
     CHECK_FALSE(mirror.WhyRefused().has_value());
 }
 
@@ -1062,7 +1099,7 @@ TEST_CASE("a refusal that is not of the question on its way is not said") {
     ViewMirror mirror(kAsker, SmallOptions());
     Answer refused;
     refused.id = Ask(mirror) + 100;
-    refused.what = Refused{Refusal::kTooManyViews};
+    refused.what = Refused{Refusal::kTooManyViews, {}};
 
     mirror.Accept(refused);
 
@@ -1077,7 +1114,8 @@ TEST_CASE("nothing is taken from an answer of another protocol") {
     mirror.Accept(answer);
 
     CHECK(mirror.State().end_row == 0);
-    CHECK(mirror.WhyRefused() == Refusal::kUnknownProtocol);
+    REQUIRE(mirror.WhyRefused().has_value());
+    CHECK(mirror.WhyRefused()->why == Refusal::kUnknownProtocol);
 }
 
 TEST_CASE("a mirror that leaves says so once, and the responder drops its view") {

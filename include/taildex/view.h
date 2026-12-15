@@ -25,7 +25,7 @@
 // Generation numbers are drawn from the session, which never repeats one.
 //
 // WHAT A FILTER DOES. A Filter (rows.h) is applied to a record as a whole:
-// either every row of the record is in the view or none is. The three
+// either every row of the record is in the view or none is. The
 // conditions must all hold.
 //
 //   levels             Filter::levels[level of the record] is true.
@@ -35,6 +35,13 @@
 //                      the record. Text means what ReadRows() returns. An
 //                      entry is matched literally; the comparison ignores
 //                      the case of the letters A to Z and of no others.
+//   matcher            The caller's own rule, when the filter names one
+//                      (matcher.h), lets the record through. It is shown the
+//                      record's rows one at a time, as text.
+//
+// A filter that names a matcher the session was not given, or an argument
+// its matcher does not take, cannot be applied: the view shows nothing, and
+// Problem() says why.
 //
 // THE RECORD AT THE END. The session may still add rows to its last record.
 // A view cannot remove or insert rows, so:
@@ -43,7 +50,8 @@
 //     and later rows of it are added;
 //   - if it does not, the view does not decide yet. It decides when the
 //     record can no longer grow, or when a new row makes it satisfy the
-//     filter, in which case all its rows are added together.
+//     filter, in which case all its rows are added together. A matcher that
+//     decides of a record as a whole is asked only then.
 //
 // Rows of a record that the session placed away from the rest of it (see
 // session.h) are treated as a separate record by the filter.
@@ -92,6 +100,12 @@ class View {
 
     // The bytes the view holds on the heap, by its own count.
     [[nodiscard]] std::size_t MemoryBytes() const;
+
+    // Why the filter cannot be applied, when it cannot: it names a matcher
+    // the session was not given, or an argument that matcher does not take.
+    // The view then shows nothing. Session::ProblemWith() says the same of a
+    // filter before a view is made for it.
+    [[nodiscard]] std::optional<FilterProblem> Problem() const;
 
  private:
     class Impl;

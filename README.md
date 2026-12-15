@@ -103,7 +103,7 @@ Leave `TAILDEX_BUILD_QT` out and nothing of taildex needs Qt.
   `kNone` 0 (the record names no level), `kTrace` 1, `kDebug` 2, `kInfo` 3,
   `kWarn` 4, `kError` 5, `kFatal` 6 (which is also what a logger's
   "critical" is).
-- A **filter** (`taildex::Filter`) has three parts, and a record must pass
+- A **filter** (`taildex::Filter`) has four parts, and a record must pass
   all of them. `levels` is a `std::array<bool, 7>` by level number, all true
   unless told: `LevelsFrom(Level::kWarn)` is warnings and worse, and
   `levels.fill(false)` followed by `levels[LevelIndex(Level::kError)] = true`
@@ -111,7 +111,8 @@ Leave `TAILDEX_BUILD_QT` out and nothing of taildex needs Qt.
   `AddStream()` gave them. `words` must each be somewhere in the record's
   text: plain substrings of the whole line, its timestamp and name included,
   with the case of ASCII letters ignored. Cutting what somebody typed into
-  words is yours.
+  words is yours. `matcher` names a rule of your own, with one string of
+  argument for it; see [A filter rule of your own](#a-filter-rule-of-your-own).
 - A view only changes at its ends: rows are added at the end and never moved,
   so a row number goes on meaning the same line. When that cannot hold (a
   file was cut or replaced, the filter was changed) the view starts another
@@ -849,11 +850,93 @@ While nobody is looking, stop the tick (`LocalViews::SetTicking()`, or
 simply do not call `Poll()`): then nothing is read at all, and the first
 tick afterwards reads what was written meanwhile in one go.
 
+## A filter rule of your own
+
+Levels, streams and words are what taildex decides by itself. Anything else
+that can be said of a record's text is a **matcher**, a class of yours
+([taildex/matcher.h](include/taildex/matcher.h)): a regular expression, a
+field of a structured line, a rule about how many lines a record has. This
+one is a regular expression from the standard library, from
+[examples/core/own_matcher.cpp](examples/core/own_matcher.cpp):
+
+<!-- from examples/core/own_matcher.cpp -->
+```cpp
+// Passes a record at the first of its lines the pattern is found in.
+class RegexMatcher final : public taildex::Matcher {
+ public:
+    explicit RegexMatcher(std::regex pattern) : pattern_(std::move(pattern)) {}
+
+    void Begin() override {}
+
+    bool Take(std::string_view line) override { return std::regex_search(line.begin(), line.end(), pattern_); }
+
+ private:
+    std::regex pattern_;
+};
+
+// Makes one from a filter's argument, or says why the argument is no pattern.
+taildex::MatcherMade MakeRegexMatcher(std::string_view argument) {
+    taildex::MatcherMade made;
+    try {
+        made.matcher = std::make_unique<RegexMatcher>(std::regex(argument.begin(), argument.end()));
+    } catch (const std::regex_error& error) {
+        made.error = error.what();
+    }
+
+    return made;
+}
+```
+
+The session is given it under a name, and a filter asks for it by that name:
+
+<!-- from examples/core/own_matcher.cpp -->
+```cpp
+    session.AddMatcher("regex", MakeRegexMatcher);
+    taildex::Filter filter;
+    filter.matcher = "regex";
+    filter.matcher_argument = argv[2];
+
+    // A pattern that does not compile is not an exception and not a crash:
+    // the session says what is wrong with the filter.
+    if (const std::optional<taildex::FilterProblem> problem = session.ProblemWith(filter)) {
+        std::cerr << "not a pattern: " << problem->detail << '\n';
+        return 1;
+    }
+
+    taildex::View view(session, filter);
+```
+
+What to know:
+
+- **A filter stays plain data**, a name and a string, so it crosses a wire
+  like the rest of it. The matcher runs beside the session, where the text
+  is, whichever machine the filter came from.
+- **A matcher is one more condition.** A record is shown when its level, its
+  stream, the words and the matcher all let it through. It is asked only
+  about records the first two let through.
+- **It is shown a record a line at a time**, as a row shows the line, and a
+  pass is for good: once `Take()` says true the record is in the view and
+  the matcher sees no more of it. A rule about the whole record ("no line
+  says X") says false to every line and decides in `PassesAtItsEnd()`, which
+  is asked once the record can no longer grow.
+- **It must be a reading of the text and nothing else**: the same lines, the
+  same answers. A view is filled a piece at a time and filled again after a
+  file is replaced, and a matcher that looked at a clock would make a view
+  that disagrees with itself.
+- **A filter that cannot be applied is an answer, not a crash.**
+  `Session::ProblemWith(filter)` and `View::Problem()` say that a matcher's
+  name is not known or that it does not take the argument, with what its
+  maker said; such a view shows nothing. Across a wire the question is
+  refused with the same reason, and the Qt model's `WhyRefused()` has it.
+- **What a matcher costs is yours.** It is run on every record the level and
+  the stream let through, over the whole log, each time the filter changes.
+
 ## Limits
 
 - Rows are physical lines, all drawn at one height. Nothing wraps.
 - Words in a filter are matched as written, ignoring the case of ASCII
-  letters. There are no regular expressions.
+  letters. There are no regular expressions in taildex itself; a matcher
+  brings your own.
 - What a session holds grows with the number of lines it has read, 2.2 bytes
   a line, and is given back when the session is destroyed: make one when
   somebody starts to look and drop it when they stop.

@@ -77,6 +77,9 @@ target_link_libraries(two_ends PRIVATE taildex::taildex)
 add_executable(own_format ${TAILDEX_EXAMPLES_DIR}/core/own_format.cpp)
 target_link_libraries(own_format PRIVATE taildex::taildex)
 
+add_executable(own_matcher ${TAILDEX_EXAMPLES_DIR}/core/own_matcher.cpp)
+target_link_libraries(own_matcher PRIVATE taildex::taildex)
+
 if(CONSUMER_QT)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Quick)
     target_link_libraries(headers_alone PRIVATE taildex::qt)

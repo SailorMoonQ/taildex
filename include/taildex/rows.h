@@ -112,8 +112,8 @@ struct StreamState {
 };
 
 // Which records a view shows. It is applied to a record as a whole: every
-// row of the record is in the view or none is. The three conditions must all
-// hold; view.h says exactly how each is decided.
+// row of the record is in the view or none is. The conditions must all hold;
+// view.h says exactly how each is decided.
 struct Filter {
     // Which levels are let through, by Level. All, unless told.
     std::array<bool, kLevelCount> levels = {true, true, true, true, true, true, true};
@@ -122,6 +122,25 @@ struct Filter {
     // The words that must all be in a record's text. None lets every record
     // through; an empty word is in every text.
     std::vector<std::string> words;
+    // The caller's own rule, by the name it was given to the session under
+    // (matcher.h), and the argument for it. No name is no such rule.
+    std::string matcher;
+    std::string matcher_argument;
+};
+
+// Why a filter cannot be applied. The numbers are fixed: a fault crosses a
+// wire inside a refusal (exchange.h).
+enum class FilterFault {
+    // The session has no matcher of that name.
+    kUnknownMatcher = 0,
+    // The matcher does not take that argument.
+    kBadMatcherArgument = 1,
+};
+
+struct FilterProblem {
+    FilterFault fault = FilterFault::kUnknownMatcher;
+    // What the matcher's maker said of the argument, when it said anything.
+    std::string detail;
 };
 
 // What Filter::levels is for "this level and worse": `lowest` and every more
@@ -134,7 +153,8 @@ struct Filter {
 }
 
 inline bool operator==(const Filter& a, const Filter& b) {
-    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.words == b.words;
+    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.words == b.words &&
+           a.matcher == b.matcher && a.matcher_argument == b.matcher_argument;
 }
 
 inline bool operator!=(const Filter& a, const Filter& b) { return !(a == b); }

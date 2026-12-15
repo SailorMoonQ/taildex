@@ -198,12 +198,12 @@ Accepted ViewMirror::Accept(const Answer& answer) {
     }
 
     if (answer.protocol != kProtocol) {
-        if (answered) refused_ = Refusal::kUnknownProtocol;
+        if (answered) TakeRefusal(Refused{Refusal::kUnknownProtocol, {}});
         return Accepted{};
     }
 
     if (const Refused* refused = std::get_if<Refused>(&answer.what)) {
-        if (answered) refused_ = refused->why;
+        if (answered) TakeRefusal(*refused);
         return Accepted{};
     }
 
@@ -211,6 +211,16 @@ Accepted ViewMirror::Accept(const Answer& answer) {
     if (seen == nullptr) return Accepted{};
 
     return TakeSeen(*seen, answered);
+}
+
+void ViewMirror::TakeRefusal(const Refused& refused) {
+    refused_ = Refused{refused.why, refused.detail.substr(0, options_.max_refusal_detail_bytes)};
+
+    // The other end has no view for this mirror with the filter it wants, so
+    // whatever is held is of something else: a view that was dropped, or one
+    // another asker left under this name.
+    const bool holds_something = far_generation_ != 0 || state_.end_row != state_.first_row;
+    if (holds_something) StartOver();
 }
 
 Question ViewMirror::Leaving() {
@@ -229,7 +239,7 @@ bool ViewMirror::WantsToAsk() const {
     return !RowsWanted().empty();
 }
 
-std::optional<Refusal> ViewMirror::WhyRefused() const { return refused_; }
+std::optional<Refused> ViewMirror::WhyRefused() const { return refused_; }
 
 std::uint64_t ViewMirror::RoundsSinceAnswer() const { return rounds_since_answer_; }
 

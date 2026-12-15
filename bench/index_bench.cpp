@@ -67,6 +67,7 @@
 #include "taildex/exchange.h"
 #include "taildex/file_source.h"
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/mirror.h"
 #include "taildex/responder.h"
 #include "taildex/session.h"
@@ -537,6 +538,20 @@ void FillOnce(taildex::Session& session, const LogFile& log, taildex::Filter fil
                 static_cast<double>(view.MemoryBytes()) / 1024.0, static_cast<double>(view.MemoryBytes()) / rows);
 }
 
+// The least a matcher can do with a line: look for a run of characters in it,
+// as written. What the bench says of it is the cost of asking a matcher at
+// all; a matcher that does more costs more.
+class SubstringMatcher final : public taildex::Matcher {
+ public:
+    explicit SubstringMatcher(std::string_view wanted) : wanted_(wanted) {}
+
+    void Begin() override {}
+    bool Take(std::string_view line) override { return line.find(wanted_) != std::string_view::npos; }
+
+ private:
+    std::string wanted_;
+};
+
 int MeasureFilter(const LogFile& log) {
     using namespace std::chrono_literals;
 
@@ -562,6 +577,16 @@ int MeasureFilter(const LogFile& log) {
     taildex::Filter absent_word;
     absent_word.words = {"no such words anywhere"};
     FillOnce(session, log, absent_word, "a word no record has");
+
+    session.AddMatcher("substring", [](std::string_view argument) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<SubstringMatcher>(argument);
+        return made;
+    });
+    taildex::Filter absent_by_matcher;
+    absent_by_matcher.matcher = "substring";
+    absent_by_matcher.matcher_argument = "no such words anywhere";
+    FillOnce(session, log, absent_by_matcher, "the same, by a matcher");
 
     // A word filter reads the whole log again, every time it is set. This is
     // what that costs when the log is no longer in memory.

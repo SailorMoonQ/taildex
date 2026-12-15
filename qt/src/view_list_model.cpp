@@ -158,7 +158,7 @@ std::optional<Counts> ViewListModel::CountsSoFar() { return mirror_.CountsSoFar(
 
 std::optional<std::vector<StreamState>> ViewListModel::Streams() { return mirror_.Streams(); }
 
-std::optional<Refusal> ViewListModel::WhyRefused() const { return mirror_.WhyRefused(); }
+std::optional<Refused> ViewListModel::WhyRefused() const { return mirror_.WhyRefused(); }
 
 std::uint64_t ViewListModel::RoundsSinceAnswer() const { return mirror_.RoundsSinceAnswer(); }
 

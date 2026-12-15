@@ -56,6 +56,10 @@
 //       are taken and it may move the end of the view forward; rows of a
 //       generation do not change. It cannot start another generation. Only
 //       the answer to the question on its way does that.
+//   The question on its way is refused.
+//       The other end has no view for this mirror with the filter it wants.
+//       The mirror empties, in another generation, and WhyRefused() says why
+//       until an answer to a later question comes. It goes on asking.
 //   An answer carries what was not asked for, or what cannot be.
 //       Rows outside the view, and rows that are neither kept nor at its end,
 //       are left out. A row larger than MirrorOptions::max_row_bytes is kept
@@ -94,6 +98,8 @@ struct MirrorOptions {
     std::size_t max_row_bytes = 128 * 1024;
     // The most streams it takes a list of.
     std::size_t max_streams = 4096;
+    // The most it keeps of what a refusal says of why, in bytes.
+    std::size_t max_refusal_detail_bytes = 1024;
 };
 
 struct RowsHere {
@@ -163,7 +169,7 @@ class ViewMirror {
     [[nodiscard]] bool WantsToAsk() const;
 
     // Why the other end would not answer the last question, if it would not.
-    [[nodiscard]] std::optional<Refusal> WhyRefused() const;
+    [[nodiscard]] std::optional<Refused> WhyRefused() const;
 
     // How many calls of TakeQuestion() there have been since an answer to
     // one of them last came. Large when the other end cannot be reached.
@@ -216,6 +222,8 @@ class ViewMirror {
 
     // `answered` is the question on its way, when `seen` is the answer to it.
     [[nodiscard]] Accepted TakeSeen(const Seen& seen, const std::optional<Asked>& answered);
+    // The question on its way was refused.
+    void TakeRefusal(const Refused& refused);
     void TakeState(const ViewState& far, bool is_asked);
     // True when the row was put in a place that held none.
     [[nodiscard]] bool TakeRow(const Row& row);
@@ -255,7 +263,7 @@ class ViewMirror {
     std::uint64_t last_id_ = 0;
     std::optional<Asked> asked_;
     std::uint64_t rounds_since_answer_ = 0;
-    std::optional<Refusal> refused_;
+    std::optional<Refused> refused_;
     bool left_ = false;
 };
 

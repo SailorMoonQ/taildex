@@ -19,6 +19,7 @@
 
 #include "support/bad_wire.h"
 #include "support/letter_levels.h"
+#include "support/test_matchers.h"
 #include "taildex/exchange.h"
 #include "taildex/format.h"
 #include "taildex/memory_source.h"
@@ -75,8 +76,29 @@ Filter ErrorsOfTheFirstStream() {
     return filter;
 }
 
-// The filters in play.
-std::array<Filter, 4> Filters() { return {Filter{}, OnlyErrors(), WithAlpha(), ErrorsOfTheFirstStream()}; }
+Filter WithMatcher(std::string name, std::string argument) {
+    Filter filter;
+    filter.matcher = std::move(name);
+    filter.matcher_argument = std::move(argument);
+    return filter;
+}
+
+// The filters in play. The last two cannot be applied: a matcher nobody gave
+// the session, and an argument its matcher does not take.
+constexpr std::size_t kFilterCount = 8;
+
+std::array<Filter, kFilterCount> Filters() {
+    return {
+        Filter{},
+        OnlyErrors(),
+        WithAlpha(),
+        ErrorsOfTheFirstStream(),
+        WithMatcher("has", "alpha"),
+        WithMatcher("lines", "2"),
+        WithMatcher("nobody gave this", "x"),
+        WithMatcher("lines", "many"),
+    };
+}
 
 // Everything a row says, as one string.
 std::string Described(const Row& row) {
@@ -122,6 +144,8 @@ class ExchangeRun {
             source = owned.get();
             session_.AddStream("stream", std::move(owned), std::move(options));
         }
+
+        AddTestMatchers(session_);
 
         for (std::size_t filter = 0; filter < filters_.size(); ++filter) {
             oracles_[filter] = std::make_unique<View>(session_, filters_[filter]);
@@ -395,6 +419,18 @@ class ExchangeRun {
             return;
         }
 
+        // A filter that cannot be applied may be refused, for what it is. It
+        // may also be answered: an older question's filter is left alone.
+        if (const Refused* refused = std::get_if<Refused>(&answer.what)) {
+            const std::optional<FilterProblem> problem = session_.ProblemWith(look.filter);
+            if (!problem) return Fail("a question that should be answered was not");
+
+            const Refusal wanted =
+                problem->fault == FilterFault::kUnknownMatcher ? Refusal::kUnknownMatcher : Refusal::kBadMatcherArgument;
+            if (refused->why != wanted) Fail("a filter that cannot be applied was refused for something else");
+            return;
+        }
+
         const Seen* seen = std::get_if<Seen>(&answer.what);
         if (seen == nullptr) return Fail("a question that should be answered was not");
         if (seen->asker != look.asker) return Fail("an answer is for another asker");
@@ -470,6 +506,19 @@ class ExchangeRun {
         View& oracle = *oracles_[filter_];
         const std::vector<Row> expected = oracle.ReadRows(oracle.State().generation, 0, kNoBudget).rows;
         const ViewState state = mirror_->State();
+
+        // A filter that cannot be applied is refused, for the reason a view
+        // gives, and the mirror shows nothing.
+        const std::optional<Refused> refused = mirror_->WhyRefused();
+        if (const std::optional<FilterProblem> problem = oracle.Problem()) {
+            const Refusal wanted =
+                problem->fault == FilterFault::kUnknownMatcher ? Refusal::kUnknownMatcher : Refusal::kBadMatcherArgument;
+            if (!refused || refused->why != wanted) return Fail("once quiet, a filter that cannot be applied was not refused for what it is");
+            if (refused->detail != problem->detail) return Fail("once quiet, a refusal does not say what the matcher said");
+            if (state.end_row != state.first_row) return Fail("once quiet, a mirror whose filter was refused has rows");
+            return;
+        }
+        if (refused) return Fail("once quiet, the mirror is refused a filter that can be applied");
         if (state.end_row - state.first_row != expected.size()) {
             return Fail("once quiet, the mirror has " + std::to_string(state.end_row - state.first_row) + " rows and the view " +
                         std::to_string(expected.size()));
@@ -507,12 +556,12 @@ class ExchangeRun {
         return std::any_of(here.rows.begin(), here.rows.end(), [](const std::optional<Row>& row) { return !row.has_value(); });
     }
 
-    std::array<Filter, 4> filters_;
+    std::array<Filter, kFilterCount> filters_;
     std::array<MemorySource*, 2> sources_ = {nullptr, nullptr};
     Session session_;
     // A view for each filter in play, on the same session: what the mirror is
     // held against.
-    std::array<std::unique_ptr<View>, 4> oracles_;
+    std::array<std::unique_ptr<View>, kFilterCount> oracles_;
     Responder responder_;
     BadWire wire_;
     std::unique_ptr<ViewMirror> mirror_;
@@ -626,7 +675,7 @@ class MirrorRun {
         answer.id = bytes.Next() % 4 == 0 ? last_asked_ + 1 : last_asked_;
         const std::uint8_t kind = bytes.Next() % 16;
         if (kind == 0) {
-            answer.what = Refused{static_cast<Refusal>(bytes.Next())};
+            answer.what = Refused{static_cast<Refusal>(bytes.Next()), {}};
         } else if (kind == 1) {
             answer.what = Left{kAsker};
         } else {

@@ -33,9 +33,15 @@
 // larger than the limits below is refused, and so is a new asker when
 // max_views views are held.
 //
+// A FILTER THAT CANNOT BE APPLIED is refused before a view is made for it
+// or given it: one that names a matcher the session was not given, or an
+// argument that matcher does not take (matcher.h). The matcher's maker is
+// run to find out, each time such a filter arrives.
+//
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "taildex/exchange.h"
@@ -56,6 +62,12 @@ struct ResponderOptions {
     std::size_t max_filter_words = 32;
     std::size_t max_filter_word_bytes = 1024;
     std::size_t max_filter_streams = 4096;
+    std::size_t max_matcher_name_bytes = 64;
+    std::size_t max_matcher_argument_bytes = 4096;
+
+    // The most a refusal says of why, in bytes: what a matcher's maker says
+    // of an argument is the caller's and may be any length.
+    std::size_t max_refusal_detail_bytes = 1024;
 };
 
 struct DriveBudget {
@@ -121,6 +133,8 @@ class Responder {
     // The filter `look` carries is to be applied to the view held.
     [[nodiscard]] static bool IsAnotherFilter(const Look& look, const Held& held);
     [[nodiscard]] bool FilterIsTooLarge(const Filter& filter) const;
+    // The refusal of `filter`, when the session cannot apply it.
+    [[nodiscard]] std::optional<Answer> RefusalOf(const Filter& filter) const;
     [[nodiscard]] Held* Find(AskerId asker);
     // The rows of `view` that `look` asks for, as many as an answer takes.
     [[nodiscard]] std::vector<Row> RowsFor(View& view, const ViewState& state, const Look& look) const;

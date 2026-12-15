@@ -8,13 +8,16 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "taildex/exchange.h"
+#include "taildex/rows.h"
 #include "taildex/session.h"
 #include "taildex/view.h"
+#include "text/clean.h"
 
 namespace taildex {
 namespace {
@@ -24,7 +27,7 @@ constexpr std::size_t kRowsAtATime = 32;
 
 Answer Refuse(Refusal why) {
     Answer answer;
-    answer.what = Refused{why};
+    answer.what = Refused{why, {}};
     return answer;
 }
 
@@ -177,6 +180,7 @@ Answer Responder::ReplyTo(const Look& look) {
     Held* held = Find(look.asker);
     if (held == nullptr) {
         if (views_.size() >= options_.max_views) return Refuse(Refusal::kTooManyViews);
+        if (std::optional<Answer> refusal = RefusalOf(look.filter)) return std::move(*refusal);
 
         views_.push_back(std::make_unique<Held>(look.asker, look.filter_serial, session_, look.filter));
         held = views_.back().get();
@@ -186,6 +190,8 @@ Answer Responder::ReplyTo(const Look& look) {
         // is given new must not look like the one it holds.
         if (held->view.State().generation == look.generation) held->SetFilter(look.filter_serial, look.filter);
     } else if (IsAnotherFilter(look, *held)) {
+        if (std::optional<Answer> refusal = RefusalOf(look.filter)) return std::move(*refusal);
+
         held->SetFilter(look.filter_serial, look.filter);
     }
     held->drives_since_asked = 0;
@@ -231,10 +237,35 @@ bool Responder::IsAnotherFilter(const Look& look, const Held& held) {
 bool Responder::FilterIsTooLarge(const Filter& filter) const {
     if (filter.words.size() > options_.max_filter_words) return true;
     if (filter.streams_left_out.size() > options_.max_filter_streams) return true;
+    if (filter.matcher.size() > options_.max_matcher_name_bytes) return true;
+    if (filter.matcher_argument.size() > options_.max_matcher_argument_bytes) return true;
 
     return std::any_of(filter.words.begin(), filter.words.end(), [this](const std::string& word) {
         return word.size() > options_.max_filter_word_bytes;
     });
+}
+
+std::optional<Answer> Responder::RefusalOf(const Filter& filter) const {
+    std::optional<FilterProblem> problem = session_.ProblemWith(filter);
+    if (!problem) return std::nullopt;
+
+    // What the maker said is the caller's text: as much of it as a refusal
+    // carries, and well-formed whatever it was.
+    Refused refused;
+    switch (problem->fault) {
+        case FilterFault::kUnknownMatcher:
+            refused.why = Refusal::kUnknownMatcher;
+            break;
+        case FilterFault::kBadMatcherArgument:
+            refused.why = Refusal::kBadMatcherArgument;
+            break;
+    }
+    const std::string_view detail = std::string_view(problem->detail).substr(0, options_.max_refusal_detail_bytes);
+    refused.detail = text::ToValidUtf8(detail);
+
+    Answer answer;
+    answer.what = std::move(refused);
+    return answer;
 }
 
 Responder::Held* Responder::Find(AskerId asker) {

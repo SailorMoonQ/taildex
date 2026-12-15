@@ -11,6 +11,8 @@
 //
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +21,7 @@
 #include "index/line_index.h"
 #include "session/timeline.h"
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/rows.h"
 #include "taildex/session.h"
 #include "taildex/source.h"
@@ -35,6 +38,8 @@ class Session::Impl {
 
     // What Session does; see taildex/session.h.
     StreamId AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options);
+    void AddMatcher(std::string name, MatcherMaker maker);
+    [[nodiscard]] std::optional<FilterProblem> ProblemWith(const Filter& filter) const;
     ViewState Poll(std::size_t budget_bytes);
     [[nodiscard]] ViewState State() const;
     [[nodiscard]] bool HasNothingToRead() const;
@@ -54,6 +59,13 @@ class Session::Impl {
     [[nodiscard]] Source& SourceOf(StreamId stream);
     // The row at `row`, which must be below the view's end.
     [[nodiscard]] Row ReadRow(std::uint64_t row);
+    // The matcher `filter` names, made for one view. Both empty when it
+    // names none; a problem when it cannot be made.
+    struct MatcherFor {
+        std::unique_ptr<Matcher> matcher;
+        std::optional<FilterProblem> problem;
+    };
+    [[nodiscard]] MatcherFor MakeMatcher(const Filter& filter) const;
 
  private:
     struct Stream;
@@ -68,6 +80,8 @@ class Session::Impl {
     void PlaceRows();
 
     std::vector<std::unique_ptr<Stream>> streams_;
+    // The makers of the caller's matchers, by name.
+    std::map<std::string, MatcherMaker, std::less<>> matchers_;
     session::Timeline timeline_;
     std::uint64_t generation_ = 1;
     // The last generation given out, to the session's view or to a View.

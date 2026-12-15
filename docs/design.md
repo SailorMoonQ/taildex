@@ -156,6 +156,7 @@ line is found or how rows are kept in order, so those can change.
 | `taildex/source.h`, `file_source.h`, `memory_source.h` | Where bytes come from: the seam, and the two sources that ship |
 | `taildex/format.h`, `timestamp.h` | What a line says: the seam, the four formats that ship, and the time readers for whoever writes another |
 | `taildex/rows.h` | A view as plain data: where it stands, rows, counts, the state of streams, a filter |
+| `taildex/matcher.h` | A filter rule of the caller's own: the seam, and what makes one from a filter's argument |
 | `taildex/session.h`, `view.h` | The engine: streams in one order, and filtered views of them |
 | `taildex/exchange.h`, `responder.h`, `mirror.h` | Looking from somewhere else: questions and answers, and the two ends |
 | `taildex/version.h` | Which taildex was linked in |
@@ -304,6 +305,46 @@ of it are treated as a separate record.
 by level and by stream as it places their first rows. They do not depend on
 any filter, they include the last record, and each answer states which view
 state it describes.
+
+## A caller's own rule in a filter
+
+Levels, streams and words are decided by taildex. Whatever else a caller
+wants to choose records by, a regular expression, a field, is a **matcher**:
+a class of the caller's that is shown a record's text and says whether the
+record passes. It is a fourth condition beside the other three, which stay
+as they are: a level and a stream are decided without reading text, and
+words keep their own fast path.
+
+**Only the deciding is the caller's.** That a record goes in whole, that a
+view only changes at its ends, that the record at the end waits while it may
+still grow, and what a view may spend in one call, stay taildex's. A caller
+who could replace those could make a view that takes rows back.
+
+**A filter stays plain data.** Code does not cross a wire. So a matcher is
+given to the session under a name, and a filter carries the name and one
+string of argument. The matcher runs beside the session, where the text is.
+
+**A pass is for good, so a matcher is asked in two ways.** It is shown a
+record's lines in order and may say "passes" at any of them; it is then
+shown no more, and the record is in the view. A rule that needs the whole
+record says no to every line and is asked once more when the record has
+ended, which for the last record of a view is when another follows it. A
+matcher is shown each line once: what it made of a record that waits is the
+matcher's to keep, as the words found so far are the view's.
+
+**It has to be a reading of the text and nothing else.** This cannot be
+enforced, only said: a matcher whose answers depend on anything but the
+lines makes two views of one filter differ.
+
+**A filter that cannot be applied is a value.** A view of one shows nothing
+and says why; a session says the same of a filter before a view is made; a
+responder refuses the question with that reason and what the matcher's maker
+said of the argument, cut to a length. A mirror that is refused has no view:
+it empties, in another generation, and says why.
+
+**Protocol 2.** A filter gained two fields and a refusal gained two reasons
+and a line of detail, so the number moved. Protocol 1 is not spoken any
+more: there was nobody to speak it to.
 
 ## Looking from somewhere else
 
@@ -693,6 +734,12 @@ of budget a call:
 | --- | --- | --- |
 | the flood, 43.6 million rows, 924 MiB | 0.4 s | 3.7 s, 250 MiB of text a second |
 | the steady log, 5.2 million rows, 332 MiB | 0.1 s | 2.0 s, 170 MiB of text a second |
+
+A matcher is asked about every record the level and the stream let through,
+as a word is looked for in each. One that only looks for a run of characters
+in a line took 3.2 s over the flood, where the word filter took 3.7: asking a
+matcher costs nothing to speak of beside reading the text, and what one
+costs is what it does with a line.
 
 A level filter reads no text, only what the index says of each line. A word
 filter reads every record's text until its words are found, and reads it all

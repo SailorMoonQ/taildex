@@ -18,6 +18,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "support/letter_levels.h"
+#include "support/test_matchers.h"
 #include "taildex/exchange.h"
 #include "taildex/format.h"
 #include "taildex/memory_source.h"
@@ -45,6 +46,7 @@ using taildex::Seen;
 using taildex::Session;
 using taildex::StreamOptions;
 using taildex::ViewHeld;
+using taildex::ViewState;
 using taildex::Wanted;
 
 namespace {
@@ -59,6 +61,7 @@ struct Far {
     Far() : Far(ResponderOptions{}) {}
 
     explicit Far(const ResponderOptions& options) : responder(session, options) {
+        taildex::testing::AddTestMatchers(session);
         for (MemorySource*& source : sources) {
             StreamOptions stream_options;
             stream_options.format = std::make_shared<taildex::testing::LetterLevels>();
@@ -539,6 +542,128 @@ TEST_CASE("smaller answers allowed are what the next answer is") {
 
     CHECK(rows_before == 50);
     CHECK(rows_after == 7);
+}
+
+TEST_CASE("a filter's matcher runs beside the session, and the asker is shown what it lets through") {
+    Far far;
+    far.Write("I one\n  wanted\nI two\nE wanted too\n");
+    Look look = LookOf(1);
+    look.filter.matcher = "has";
+    look.filter.matcher_argument = "wanted";
+    far.See(look);
+    far.DriveToTheEnd();
+    look.generation = far.See(look).state.generation;
+    look.rows = {{0, 10}};
+
+    const Seen seen = far.See(look);
+
+    Lines texts;
+    for (const Row& row : seen.rows) texts.push_back(row.text);
+    CHECK(texts == Lines{"I one", "  wanted", "E wanted too"});
+}
+
+TEST_CASE("a filter that names a matcher the session was not given is refused, and makes no view") {
+    Far far;
+    Look look = LookOf(1);
+    look.filter.matcher = "nobody gave this";
+
+    const Answer answer = far.Ask(look);
+
+    CHECK(WhyRefused(answer) == Refusal::kUnknownMatcher);
+    CHECK(far.responder.Views().empty());
+}
+
+TEST_CASE("an argument a matcher does not take is refused with what the matcher said, as much as a refusal carries") {
+    ResponderOptions options;
+    options.max_refusal_detail_bytes = 8;
+    Far far(options);
+    Look look = LookOf(1);
+    look.filter.matcher = "lines";
+    look.filter.matcher_argument = "many";
+
+    const Answer answer = far.Ask(look);
+
+    CHECK(WhyRefused(answer) == Refusal::kBadMatcherArgument);
+    CHECK(std::get<Refused>(answer.what).detail == "not a nu");
+    CHECK(far.responder.Views().empty());
+}
+
+TEST_CASE("a view that is held keeps its filter when the next one cannot be applied") {
+    Far far;
+    far.Write("I one\nE two\n");
+    Look look = LookOf(1);
+    look.filter = OnlyErrors();
+    far.See(look);
+    far.DriveToTheEnd();
+    const ViewState before = far.See(look).state;
+    Look bad = look;
+    bad.filter_serial = 2;
+    bad.filter.matcher = "lines";
+    bad.filter.matcher_argument = "many";
+
+    const Answer refused = far.Ask(bad);
+    const ViewState after = far.See(look).state;
+
+    CHECK(WhyRefused(refused) == Refusal::kBadMatcherArgument);
+    CHECK(after.generation == before.generation);
+    CHECK(after.end_row == 1);
+}
+
+TEST_CASE("another matcher or another argument under the same serial is another filter") {
+    Far far;
+    far.Write("I alpha\nI beta\nI end\n");
+    Look look = LookOf(1);
+    look.filter.matcher = "has";
+    look.filter.matcher_argument = "alpha";
+    far.See(look);
+    far.DriveToTheEnd();
+    const ViewState first = far.See(look).state;
+    look.filter.matcher_argument = "beta";
+
+    far.See(look);
+    far.DriveToTheEnd();
+    look.rows = {{0, 10}};
+    look.generation = far.See(look).state.generation;
+    const Seen seen = far.See(look);
+
+    CHECK(seen.state.generation != first.generation);
+    REQUIRE(seen.rows.size() == 1);
+    CHECK(seen.rows[0].text == "I beta");
+
+    // And another matcher with the same argument.
+    look.filter.matcher = "lines";
+    look.filter.matcher_argument = "1";
+    look.rows.clear();
+    far.See(look);
+    far.DriveToTheEnd();
+    const ViewState by_has = seen.state;
+    look.filter.matcher = "has";
+    far.See(look);
+    far.DriveToTheEnd();
+    const ViewState by_lines_then_has = far.See(look).state;
+
+    CHECK(by_lines_then_has.generation > by_has.generation + 1);
+    CHECK(by_lines_then_has.end_row == 0);
+}
+
+TEST_CASE("a matcher's name and argument longer than the responder takes are refused") {
+    ResponderOptions options;
+    options.max_matcher_name_bytes = 3;
+    options.max_matcher_argument_bytes = 5;
+    Far far(options);
+    Look long_name = LookOf(1);
+    long_name.filter.matcher = "lines";
+    long_name.filter.matcher_argument = "2";
+    Look long_argument = LookOf(2);
+    long_argument.filter.matcher = "has";
+    long_argument.filter.matcher_argument = "123456";
+    Look at_the_limits = LookOf(3);
+    at_the_limits.filter.matcher = "has";
+    at_the_limits.filter.matcher_argument = "12345";
+
+    CHECK(WhyRefused(far.Ask(long_name)) == Refusal::kFilterTooLarge);
+    CHECK(WhyRefused(far.Ask(long_argument)) == Refusal::kFilterTooLarge);
+    CHECK(std::holds_alternative<Seen>(far.Ask(at_the_limits).what));
 }
 
 TEST_CASE("a filter larger than the responder takes is refused, and makes no view") {

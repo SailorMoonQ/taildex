@@ -475,7 +475,8 @@ TEST_CASE("a model that was refused, and a stream that cannot be read, leave not
     // Neither model has caught up, and neither ever will.
     CHECK_FALSE(unreadable_keeps_it_behind->caughtUp());
     CHECK(unreadable_keeps_it_behind->rowCount() == 2);
-    CHECK(refused->WhyRefused() == taildex::Refusal::kFilterTooLarge);
+    REQUIRE(refused->WhyRefused().has_value());
+    CHECK(refused->WhyRefused()->why == taildex::Refusal::kFilterTooLarge);
     CHECK(views.HasNothingToDo());
 }
 
@@ -929,17 +930,18 @@ TEST_CASE("a model passes on a refusal, a loss and its leaving") {
     Remote remote;
     Answer refused;
     refused.id = AskedId(remote.model);
-    refused.what = taildex::Refused{taildex::Refusal::kTooManyViews};
+    refused.what = taildex::Refused{taildex::Refusal::kTooManyViews, {}};
 
     remote.model.Accept(refused);
-    const std::optional<taildex::Refusal> why = remote.model.WhyRefused();
+    const std::optional<taildex::Refused> why = remote.model.WhyRefused();
     const std::uint64_t asked = AskedId(remote.model);
     const bool waits = !remote.model.TakeQuestion().has_value();
     remote.model.Lost(asked);
     const bool asks_after_loss = remote.model.TakeQuestion().has_value();
     const Question leaving = remote.model.Leaving();
 
-    CHECK(why == taildex::Refusal::kTooManyViews);
+    REQUIRE(why.has_value());
+    CHECK(why->why == taildex::Refusal::kTooManyViews);
     CHECK(waits);
     CHECK(asks_after_loss);
     CHECK(std::holds_alternative<taildex::Leave>(leaving.what));

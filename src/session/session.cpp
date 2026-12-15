@@ -176,6 +176,34 @@ StreamId Session::Impl::AddStream(std::string name, std::unique_ptr<Source> sour
     return id;
 }
 
+void Session::Impl::AddMatcher(std::string name, MatcherMaker maker) {
+    matchers_.insert_or_assign(std::move(name), std::move(maker));
+}
+
+Session::Impl::MatcherFor Session::Impl::MakeMatcher(const Filter& filter) const {
+    MatcherFor made;
+    if (filter.matcher.empty()) return made;
+
+    const auto maker = matchers_.find(filter.matcher);
+    if (maker == matchers_.end()) {
+        made.problem = FilterProblem{FilterFault::kUnknownMatcher, {}};
+        return made;
+    }
+
+    MatcherMade from_maker = maker->second(filter.matcher_argument);
+    if (from_maker.matcher == nullptr) {
+        made.problem = FilterProblem{FilterFault::kBadMatcherArgument, std::move(from_maker.error)};
+        return made;
+    }
+
+    made.matcher = std::move(from_maker.matcher);
+    return made;
+}
+
+std::optional<FilterProblem> Session::Impl::ProblemWith(const Filter& filter) const {
+    return MakeMatcher(filter).problem;
+}
+
 ViewState Session::Impl::Poll(std::size_t budget_bytes) {
     // Every stream is looked at whatever the budget: one that has become
     // another stream starts the view over, and one with nothing new is known
@@ -408,6 +436,12 @@ Session::~Session() = default;
 StreamId Session::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
     return impl_->AddStream(std::move(name), std::move(source), std::move(options));
 }
+
+void Session::AddMatcher(std::string name, MatcherMaker maker) {
+    impl_->AddMatcher(std::move(name), std::move(maker));
+}
+
+std::optional<FilterProblem> Session::ProblemWith(const Filter& filter) const { return impl_->ProblemWith(filter); }
 
 ViewState Session::Poll(std::size_t budget_bytes) { return impl_->Poll(budget_bytes); }
 

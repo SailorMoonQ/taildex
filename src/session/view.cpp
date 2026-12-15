@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include "session/session_impl.h"
 #include "session/timeline.h"
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/rows.h"
 #include "taildex/session.h"
 #include "taildex/source.h"
@@ -49,20 +51,6 @@ bool IsPlain(std::string_view bytes) {
     });
 }
 
-// `found` with the words that are in `line`, a line's bytes, marked as well.
-std::vector<bool> WithWordsOf(std::string_view line, const std::vector<std::string>& words, std::vector<bool> found) {
-    const std::string lowered = IsPlain(line) ? Lowered(line) : Lowered(text::ToValidUtf8(text::StripEscapes(line)));
-    for (std::size_t word = 0; word < words.size(); ++word) {
-        if (!found[word] && lowered.find(words[word]) != std::string::npos) found[word] = true;
-    }
-
-    return found;
-}
-
-bool AllFound(const std::vector<bool>& found) {
-    return std::all_of(found.begin(), found.end(), [](bool word_found) { return word_found; });
-}
-
 }  // namespace
 
 class View::Impl {
@@ -77,15 +65,27 @@ class View::Impl {
     [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
     [[nodiscard]] std::size_t MemoryBytes() const;
+    [[nodiscard]] std::optional<FilterProblem> Problem() const;
 
  private:
+    // What is known of a record from the text of its lines read so far.
+    struct TextSeen {
+        // Which of the filter's words were found, and how many were not.
+        std::vector<bool> words_found;
+        std::size_t words_missing = 0;
+        // The filter's matcher said the record passes. True when the filter
+        // names none.
+        bool matcher_passed = true;
+    };
+
     // The record at the end of the session's view that does not pass yet and
-    // may still grow: how much of it has been read for the words, and which
-    // of them were found.
+    // may still grow: how much of it has been read, and what that showed. The
+    // matcher has been shown those lines and still holds what it made of
+    // them.
     struct Undecided {
         std::uint64_t first_row = 0;
         std::uint64_t rows_read = 0;
-        std::vector<bool> words_found;
+        TextSeen seen;
     };
 
     // What looking at one record did.
@@ -99,21 +99,25 @@ class View::Impl {
 
     void StartOver();
     [[nodiscard]] bool LetsThrough(StreamId stream, Level level) const;
-    // Which words are found, and what finding out cost.
-    struct WordsRead {
-        std::vector<bool> found;
+    // What reading some of a record's lines showed, and what it cost.
+    struct TextRead {
+        TextSeen seen;
         std::size_t bytes_read = 0;
     };
 
     // What the index says of line `line` of `stream`.
     [[nodiscard]] index::LineSpan LineAt(StreamId stream, std::uint64_t line);
-    // Reads lines of `stream` for the words not yet in `found_before`,
-    // stopping once all are found.
-    [[nodiscard]] WordsRead ReadForWords(
+    // Every word is found and the matcher has passed: no more text is needed.
+    [[nodiscard]] static bool IsSettled(const TextSeen& seen);
+    // `seen` with one more line of the record, its clean text, taken in.
+    [[nodiscard]] TextSeen WithLine(std::string_view text, TextSeen seen);
+    // Reads lines of `stream` for the words and the matcher, from what
+    // `seen_before` already holds, stopping once no more text is needed.
+    [[nodiscard]] TextRead ReadText(
         StreamId stream,
         std::uint64_t first_line,
         std::uint64_t end_line,
-        std::vector<bool> found_before);
+        TextSeen seen_before);
     // Looks at the record that begins at looked_at_.
     [[nodiscard]] Looked LookAtNext();
 
@@ -121,6 +125,9 @@ class View::Impl {
     Filter filter_;
     // The words in lower case, as they are compared.
     std::vector<std::string> words_;
+    // The matcher the filter names, if it names one, or why there is none.
+    std::unique_ptr<Matcher> matcher_;
+    std::optional<FilterProblem> problem_;
 
     std::uint64_t generation_ = 0;
     // The session's generation the rows are of.
@@ -161,6 +168,10 @@ void View::Impl::SetFilter(Filter filter) {
 
     words_.clear();
     for (const std::string& word : filter_.words) words_.push_back(Lowered(word));
+
+    Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
+    matcher_ = std::move(made.matcher);
+    problem_ = std::move(made.problem);
 
     StartOver();
 }
@@ -225,6 +236,8 @@ std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::ui
     return record;
 }
 
+std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
+
 std::size_t View::Impl::MemoryBytes() const {
     return rows_.MemoryBytes() + lines_.capacity() * sizeof(index::LineSpan);
 }
@@ -241,6 +254,8 @@ void View::Impl::StartOver() {
 }
 
 bool View::Impl::LetsThrough(StreamId stream, Level level) const {
+    // A filter that cannot be applied shows nothing.
+    if (problem_) return false;
     if (!filter_.levels[LevelIndex(level)]) return false;
 
     return std::find(filter_.streams_left_out.begin(), filter_.streams_left_out.end(), stream) ==
@@ -260,18 +275,37 @@ index::LineSpan View::Impl::LineAt(StreamId stream, std::uint64_t line) {
     return lines_[static_cast<std::size_t>(line - lines_first_)];
 }
 
-View::Impl::WordsRead View::Impl::ReadForWords(
+bool View::Impl::IsSettled(const TextSeen& seen) { return seen.matcher_passed && seen.words_missing == 0; }
+
+View::Impl::TextSeen View::Impl::WithLine(std::string_view text, TextSeen seen) {
+    if (seen.words_missing > 0) {
+        const std::string lowered = Lowered(text);
+        for (std::size_t word = 0; word < words_.size(); ++word) {
+            if (seen.words_found[word] || lowered.find(words_[word]) == std::string::npos) continue;
+
+            seen.words_found[word] = true;
+            --seen.words_missing;
+        }
+    }
+
+    // Once it has said the record passes, a matcher is shown no more of it.
+    if (!seen.matcher_passed) seen.matcher_passed = matcher_->Take(text);
+
+    return seen;
+}
+
+View::Impl::TextRead View::Impl::ReadText(
     StreamId stream,
     std::uint64_t first_line,
     std::uint64_t end_line,
-    std::vector<bool> found_before) {
+    TextSeen seen_before) {
     Source& source = session_.SourceOf(stream);
     const index::LineIndex& index = session_.IndexOf(stream);
-    WordsRead words;
-    words.found = std::move(found_before);
+    TextRead read;
+    read.seen = std::move(seen_before);
 
     std::uint64_t line = first_line;
-    while (line < end_line && !AllFound(words.found)) {
+    while (line < end_line && !IsSettled(read.seen)) {
         const index::LineSpan first = LineAt(stream, line);
 
         // A line that was cut, or follows one that was, is read the way a row
@@ -279,8 +313,8 @@ View::Impl::WordsRead View::Impl::ReadForWords(
         const bool follows_cut = line > 0 && index.Line(line - 1).cut;
         if (first.cut || follows_cut) {
             const text::LineText text = text::ReadLineText(source, index, line);
-            words.found = WithWordsOf(text.text, words_, std::move(words.found));
-            words.bytes_read += first.length;
+            read.seen = WithLine(text.text, std::move(read.seen));
+            read.bytes_read += first.length;
             ++line;
             continue;
         }
@@ -296,19 +330,27 @@ View::Impl::WordsRead View::Impl::ReadForWords(
             ++batch_end;
         }
 
-        const text::BytesRead read = text::ReadBytes(source, first.offset, static_cast<std::size_t>(bytes_end - first.offset));
-        words.bytes_read += static_cast<std::size_t>(bytes_end - first.offset);
+        const text::BytesRead bytes = text::ReadBytes(source, first.offset, static_cast<std::size_t>(bytes_end - first.offset));
+        read.bytes_read += static_cast<std::size_t>(bytes_end - first.offset);
         for (; line < batch_end; ++line) {
+            if (IsSettled(read.seen)) continue;
+
             const index::LineSpan span = LineAt(stream, line);
             const std::uint64_t begin = span.offset - first.offset;
-            if (begin + span.length > read.bytes.size()) continue;
+            if (begin + span.length > bytes.bytes.size()) continue;
 
-            const std::string_view text = std::string_view(read.bytes).substr(static_cast<std::size_t>(begin), span.length);
-            words.found = WithWordsOf(text, words_, std::move(words.found));
+            // Bytes that are text as they stand are most lines, and are not
+            // copied to be cleaned.
+            const std::string_view raw = std::string_view(bytes.bytes).substr(static_cast<std::size_t>(begin), span.length);
+            if (IsPlain(raw)) {
+                read.seen = WithLine(raw, std::move(read.seen));
+            } else {
+                read.seen = WithLine(text::ToValidUtf8(text::StripEscapes(raw)), std::move(read.seen));
+            }
         }
     }
 
-    return words;
+    return read;
 }
 
 View::Impl::Looked View::Impl::LookAtNext() {
@@ -345,17 +387,31 @@ View::Impl::Looked View::Impl::LookAtNext() {
     looked.cost = static_cast<std::size_t>(row_count - rows_read);
 
     bool passes = LetsThrough(stream, first.level);
-    if (passes && !words_.empty()) {
-        std::vector<bool> found = read_before ? undecided_.words_found : std::vector<bool>(words_.size(), false);
-        WordsRead words = ReadForWords(stream, first_line + rows_read, end_line, std::move(found));
-        looked.cost += words.bytes_read;
-        passes = AllFound(words.found);
+    const bool needs_text = !words_.empty() || matcher_ != nullptr;
+    if (passes && needs_text) {
+        TextSeen seen;
+        if (read_before) {
+            seen = std::move(undecided_.seen);
+        } else {
+            seen.words_found.assign(words_.size(), false);
+            seen.words_missing = words_.size();
+            seen.matcher_passed = matcher_ == nullptr;
+            if (matcher_ != nullptr) matcher_->Begin();
+        }
+
+        TextRead read = ReadText(stream, first_line + rows_read, end_line, std::move(seen));
+        looked.cost += read.bytes_read;
+
+        // No line made the matcher pass and none is to come: it is asked of
+        // the record as a whole.
+        if (!read.seen.matcher_passed && !may_grow) read.seen.matcher_passed = matcher_->PassesAtItsEnd();
+        passes = IsSettled(read.seen);
 
         // It does not pass, and a line still to come may make it: it waits.
         if (!passes && may_grow) {
             undecided_.first_row = looked_at_;
             undecided_.rows_read = row_count;
-            undecided_.words_found = std::move(words.found);
+            undecided_.seen = std::move(read.seen);
             looked.waits = true;
             return looked;
         }
@@ -389,5 +445,7 @@ std::optional<RecordRows> View::RecordOf(std::uint64_t generation, std::uint64_t
 }
 
 std::size_t View::MemoryBytes() const { return impl_->MemoryBytes(); }
+
+std::optional<FilterProblem> View::Problem() const { return impl_->Problem(); }
 
 }  // namespace taildex

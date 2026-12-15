@@ -56,6 +56,7 @@
 #include <vector>
 
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/rows.h"
 #include "taildex/source.h"
 
@@ -91,6 +92,16 @@ class Session {
     // One more stream in the view. A stream added to a view that has rows
     // joins at its end: what it holds is placed as it is read.
     StreamId AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options);
+
+    // A rule of the caller's own for filters to name (matcher.h). Given
+    // before the views that use it: a view takes its matcher when it is made
+    // and when its filter is set. A name given again replaces the maker for
+    // views made or filtered afterwards.
+    void AddMatcher(std::string name, MatcherMaker maker);
+
+    // Why `filter` cannot be applied here, if it cannot: it names a matcher
+    // this session was not given, or an argument that matcher does not take.
+    [[nodiscard]] std::optional<FilterProblem> ProblemWith(const Filter& filter) const;
 
     // Look at every stream and read up to `budget_bytes` of what is new.
     ViewState Poll(std::size_t budget_bytes);

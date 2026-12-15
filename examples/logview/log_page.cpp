@@ -25,14 +25,18 @@
 namespace logview {
 namespace {
 
-QString Said(taildex::Refusal why) {
-    switch (why) {
+QString Said(const taildex::Refused& refused) {
+    switch (refused.why) {
         case taildex::Refusal::kUnknownProtocol:
             return QStringLiteral("the two ends do not speak the same protocol");
         case taildex::Refusal::kTooManyViews:
             return QStringLiteral("too many views are open");
         case taildex::Refusal::kFilterTooLarge:
             return QStringLiteral("that is more words, or a longer word, than a filter takes");
+        case taildex::Refusal::kUnknownMatcher:
+            return QStringLiteral("the filter names a matcher that is not there");
+        case taildex::Refusal::kBadMatcherArgument:
+            return QStringLiteral("the filter's matcher does not take that: %1").arg(QString::fromStdString(refused.detail));
     }
 
     return QString();
@@ -124,7 +128,7 @@ void LogPage::RefreshStatus() {
     }
 
     // What keeps the page from showing what was asked of it comes first.
-    if (const std::optional<taildex::Refusal> refused = model_.WhyRefused()) status = Said(*refused);
+    if (const std::optional<taildex::Refused> refused = model_.WhyRefused()) status = Said(*refused);
 
     const std::optional<std::vector<taildex::StreamState>> streams = model_.Streams();
     for (const taildex::StreamState& stream : streams.value_or(std::vector<taildex::StreamState>{})) {

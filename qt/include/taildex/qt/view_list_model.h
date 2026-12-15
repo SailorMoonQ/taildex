@@ -124,7 +124,7 @@ class ViewListModel final : public QAbstractListModel {
     [[nodiscard]] std::optional<Counts> CountsSoFar();
     [[nodiscard]] std::optional<std::vector<StreamState>> Streams();
 
-    [[nodiscard]] std::optional<Refusal> WhyRefused() const;
+    [[nodiscard]] std::optional<Refused> WhyRefused() const;
     [[nodiscard]] std::uint64_t RoundsSinceAnswer() const;
 
     [[nodiscard]] bool caughtUp() const;

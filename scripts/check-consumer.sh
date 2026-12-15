@@ -90,6 +90,21 @@ check_programs() {
         exit 1
     fi
 
+    said=$("$programs/own_matcher" "$scratch/a.log" 'timed out|frame$')
+    wanted="[ERROR] [1700000004.000000000] [planner]: the camera timed out
+  while waiting for a frame"
+    if [ "$said" != "$wanted" ]; then
+        printf 'FAIL: own_matcher said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        exit 1
+    fi
+
+    status=0
+    "$programs/own_matcher" "$scratch/a.log" 'an (unclosed group' > /dev/null 2> "$scratch/said.txt" || status=$?
+    if [ "$status" -ne 1 ] || ! grep -q '^not a pattern: ' "$scratch/said.txt"; then
+        echo "FAIL: own_matcher did not say that a pattern is none (status $status)" >&2
+        exit 1
+    fi
+
     said=$("$programs/two_ends" "$scratch/a.log")
     wanted="[WARN] [1700000002.000000000] [planner]: the camera is slow
 [ERROR] [1700000004.000000000] [planner]: the camera timed out

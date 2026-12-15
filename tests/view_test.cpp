@@ -20,7 +20,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "support/test_matchers.h"
 #include "taildex/format.h"
+#include "taildex/matcher.h"
 #include "taildex/memory_source.h"
 #include "taildex/session.h"
 #include "taildex/view.h"
@@ -71,6 +73,8 @@ struct Streams {
         return session.AddStream("stream", std::move(owned), std::move(options));
     }
 
+    Streams() { taildex::testing::AddTestMatchers(session); }
+
     std::vector<MemorySource*> sources;
     Session session;
 };
@@ -113,7 +117,8 @@ std::string LowerAscii(std::string text) {
 // once: the rows are grouped into records (a row begins one when it is a
 // record's first line or is of another stream than the row above), and a
 // record's rows are kept when its level is let through, its stream is not
-// left out, and every word is in the text of one of its rows.
+// left out, every word is in the text of one of its rows, and the matcher
+// the filter names, if it names one, lets it through.
 Rows Filtered(Session& session, const Filter& filter) {
     const std::vector<Row> rows = session.ReadRows(session.State().generation, 0, kEveryRow).rows;
 
@@ -133,6 +138,25 @@ Rows Filtered(Session& session, const Filter& filter) {
                 if (LowerAscii(rows[row].text).find(LowerAscii(word)) != std::string::npos) found = true;
             }
             if (!found) passes = false;
+        }
+
+        // The matchers of test_matchers.h, worked out here from what they are
+        // said to do. A record that nothing follows may still grow, so "lines"
+        // has not been asked of it. A name nobody gave, and an argument that
+        // is refused, show nothing.
+        if (filter.matcher == "has") {
+            bool has = false;
+            for (std::size_t row = begin; row < end; ++row) {
+                if (rows[row].text.find(filter.matcher_argument) != std::string::npos) has = true;
+            }
+            if (!has) passes = false;
+        } else if (filter.matcher == "lines") {
+            const bool is_a_number = !filter.matcher_argument.empty() &&
+                                     filter.matcher_argument.find_first_not_of("0123456789") == std::string::npos;
+            const bool has_ended = end < rows.size();
+            if (!is_a_number || !has_ended || std::to_string(end - begin) != filter.matcher_argument) passes = false;
+        } else if (!filter.matcher.empty()) {
+            passes = false;
         }
 
         for (std::size_t row = begin; passes && row < end; ++row) {
@@ -172,6 +196,11 @@ Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
     for (std::uint64_t words = random() % 3; words > 0; --words) {
         filter.words.emplace_back(kWords[random() % std::size(kWords)]);
     }
+
+    constexpr std::string_view kMatchers[] = {"", "", "has", "lines", "nobody gave this"};
+    constexpr std::string_view kArguments[] = {"alpha", "under", "1", "2", "3", "x", ""};
+    filter.matcher = kMatchers[random() % std::size(kMatchers)];
+    filter.matcher_argument = kArguments[random() % std::size(kArguments)];
 
     return filter;
 }
@@ -414,6 +443,203 @@ TEST_CASE("lines placed apart from their record are filtered as a group of their
 
     // The late line passes by itself and does not bring back the line above.
     CHECK(RowsOf(view) == Rows{"0:  with a needle in it"});
+}
+
+// A matcher that writes down what it is asked, and passes a record at the
+// line that holds "pass".
+struct Asked {
+    std::vector<std::string> calls;
+};
+
+class WritingMatcher final : public taildex::Matcher {
+ public:
+    explicit WritingMatcher(Asked& asked) : asked_(asked) {}
+
+    void Begin() override { asked_.calls.emplace_back("begin"); }
+    bool Take(std::string_view line) override {
+        asked_.calls.emplace_back(line);
+        return line.find("pass") != std::string_view::npos;
+    }
+    bool PassesAtItsEnd() override {
+        asked_.calls.emplace_back("end");
+        return false;
+    }
+
+ private:
+    Asked& asked_;
+};
+
+Filter WithMatcher(std::string name, std::string argument) {
+    Filter filter;
+    filter.matcher = std::move(name);
+    filter.matcher_argument = std::move(argument);
+    return filter;
+}
+
+TEST_CASE("a matcher that passes a record at one of its lines lets the whole record through") {
+    Streams streams;
+    streams.Add("t1 I one\n  wanted here\n  and more\nt2 I two\nt3 E wanted\n");
+    View view(streams.session, WithMatcher("has", "wanted"));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I one", "0:  wanted here", "0:  and more", "0:t3 E wanted"});
+    CHECK_FALSE(view.Problem().has_value());
+}
+
+TEST_CASE("a matcher is one more condition: level, stream, words and it must all hold") {
+    Streams streams;
+    streams.Add("t1 I wanted alpha\nt2 E wanted alpha\nt3 E wanted beta\nt4 E other alpha\n");
+    Filter filter = WithMatcher("has", "wanted");
+    filter.levels = taildex::LevelsFrom(Level::kError);
+    filter.words = {"alpha"};
+    View view(streams.session, filter);
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t2 E wanted alpha"});
+}
+
+TEST_CASE("a matcher is asked a record at a time, a line at a time, and no more once it has passed") {
+    Streams streams;
+    Asked asked;
+    streams.session.AddMatcher("writing", [&asked](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<WritingMatcher>(asked);
+        return made;
+    });
+    streams.Add("t1 I a\n  under a\nt2 I pass\n  under pass\nt3 I c\n");
+    View view(streams.session, WithMatcher("writing", ""));
+
+    FillUp(streams.session, view);
+
+    // The last record may still grow, so it is not asked how it ends.
+    CHECK(asked.calls == std::vector<std::string>{"begin", "t1 I a", "  under a", "end", "begin", "t2 I pass", "begin", "t3 I c"});
+    CHECK(RowsOf(view) == Rows{"0:t2 I pass", "0:  under pass"});
+}
+
+TEST_CASE("a matcher that has passed is shown no more of a record that is still read for its words") {
+    Streams streams;
+    Asked asked;
+    streams.session.AddMatcher("writing", [&asked](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<WritingMatcher>(asked);
+        return made;
+    });
+    streams.Add("t1 I pass\n  under\n  the word\nt2 I next\n");
+    Filter filter = WithMatcher("writing", "");
+    filter.words = {"word"};
+    View view(streams.session, filter);
+
+    FillUp(streams.session, view);
+
+    CHECK(asked.calls == std::vector<std::string>{"begin", "t1 I pass", "begin", "t2 I next"});
+    CHECK(RowsOf(view) == Rows{"0:t1 I pass", "0:  under", "0:  the word"});
+}
+
+TEST_CASE("a matcher is shown a line as a row shows it, without the escapes that coloured it") {
+    Streams streams;
+    Asked asked;
+    streams.session.AddMatcher("writing", [&asked](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<WritingMatcher>(asked);
+        return made;
+    });
+    streams.Add("t1 I \x1b[31mred\x1b[0m and \xff\nt2 I next\n");
+    View view(streams.session, WithMatcher("writing", ""));
+
+    FillUp(streams.session, view);
+
+    REQUIRE(asked.calls.size() >= 2);
+    CHECK(asked.calls[1] == "t1 I red and \xEF\xBF\xBD");
+}
+
+TEST_CASE("a record that waits for more of itself is shown each of its lines once, however the view is driven") {
+    Streams streams;
+    Asked asked;
+    streams.session.AddMatcher("writing", [&asked](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<WritingMatcher>(asked);
+        return made;
+    });
+    const StreamId stream = streams.Add("t1 I begins\n");
+    View view(streams.session, WithMatcher("writing", ""));
+    FillUp(streams.session, view);
+
+    for (const char* line : {"  one\n", "  two\n", "  pass\n", "  after\n"}) {
+        streams.sources[stream]->Append(line);
+        streams.session.Poll(kNoBudget);
+        view.Advance(1);
+        view.Advance(kNoBudget);
+        view.Advance(kNoBudget);
+    }
+
+    CHECK(asked.calls == std::vector<std::string>{"begin", "t1 I begins", "  one", "  two", "  pass"});
+    CHECK(RowsOf(view) == Rows{"0:t1 I begins", "0:  one", "0:  two", "0:  pass", "0:  after"});
+}
+
+TEST_CASE("a matcher that decides at the end of a record shows it once another record follows") {
+    Streams streams;
+    const StreamId stream = streams.Add("t1 I one\n  under\nt2 I two\n  under\n");
+    View view(streams.session, WithMatcher("lines", "2"));
+    FillUp(streams.session, view);
+    const Rows while_the_second_may_grow = RowsOf(view);
+
+    streams.sources[stream]->Append("t3 I three\n");
+    FillUp(streams.session, view);
+    const Rows once_it_has_ended = RowsOf(view);
+    streams.sources[stream]->Append("  under\n  and under\nt4 I four\n");
+    FillUp(streams.session, view);
+
+    CHECK(while_the_second_may_grow == Rows{"0:t1 I one", "0:  under"});
+    CHECK(once_it_has_ended == Rows{"0:t1 I one", "0:  under", "0:t2 I two", "0:  under"});
+    CHECK(RowsOf(view) == once_it_has_ended);
+}
+
+TEST_CASE("a filter that names a matcher nobody gave shows nothing, and says why") {
+    Streams streams;
+    streams.Add("t1 I one\n");
+    const Filter filter = WithMatcher("nobody gave this", "x");
+    View view(streams.session, filter);
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view).empty());
+    REQUIRE(view.Problem().has_value());
+    CHECK(view.Problem()->fault == taildex::FilterFault::kUnknownMatcher);
+    REQUIRE(streams.session.ProblemWith(filter).has_value());
+    CHECK(streams.session.ProblemWith(filter)->fault == taildex::FilterFault::kUnknownMatcher);
+    CHECK_FALSE(streams.session.ProblemWith(Filter{}).has_value());
+}
+
+TEST_CASE("an argument a matcher does not take shows nothing, and says what the matcher said") {
+    Streams streams;
+    streams.Add("t1 I one\n");
+    View view(streams.session, WithMatcher("lines", "many"));
+
+    FillUp(streams.session, view);
+    const std::optional<taildex::FilterProblem> problem = view.Problem();
+    view.SetFilter(WithMatcher("lines", "1"));
+
+    CHECK(RowsOf(view).empty());
+    REQUIRE(problem.has_value());
+    CHECK(problem->fault == taildex::FilterFault::kBadMatcherArgument);
+    CHECK(problem->detail == "not a number of lines");
+    CHECK_FALSE(view.Problem().has_value());
+}
+
+TEST_CASE("a matcher given again under a name is the one views made afterwards use") {
+    Streams streams;
+    streams.Add("t1 I alpha\nt2 I beta\nt3 I end\n");
+    View before(streams.session, WithMatcher("has", "alpha"));
+    streams.session.AddMatcher("has", [](std::string_view) { return taildex::testing::MakeHasMatcher("beta"); });
+    View after(streams.session, WithMatcher("has", "alpha"));
+
+    FillUp(streams.session, before);
+    FillUp(streams.session, after);
+
+    CHECK(RowsOf(before) == Rows{"0:t1 I alpha"});
+    CHECK(RowsOf(after) == Rows{"0:t2 I beta"});
 }
 
 TEST_CASE("a view is what its filter lets through of the session, however both are driven") {

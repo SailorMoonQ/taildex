@@ -85,7 +85,8 @@
 // THE NUMBER OF THE PROTOCOL is in every Question and Answer. The two ends
 // may be different versions of taildex. A responder refuses a question of a
 // protocol it does not speak, and a mirror takes nothing from an answer of
-// one. There is one protocol so far.
+// one. This is protocol 2; protocol 1 had no matcher in a filter and no
+// detail in a refusal, and is not spoken any more.
 //
 // WHAT A PROTOCOL FIXES is what the two ends must agree on to understand
 // each other: which fields a Question and an Answer have and what each
@@ -97,6 +98,7 @@
 //
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -104,7 +106,7 @@
 
 namespace taildex {
 
-inline constexpr std::uint32_t kProtocol = 1;
+inline constexpr std::uint32_t kProtocol = 2;
 
 using AskerId = std::uint64_t;
 
@@ -190,13 +192,21 @@ enum class Refusal {
     kUnknownProtocol = 0,
     // The responder holds as many views as it may, and this asker has none.
     kTooManyViews = 1,
-    // The filter has more words or streams, or a longer word, than the
-    // responder takes.
+    // The filter has more words or streams, or a longer word, matcher name
+    // or matcher argument, than the responder takes.
     kFilterTooLarge = 2,
+    // The filter names a matcher the session was not given.
+    kUnknownMatcher = 3,
+    // The filter's matcher does not take the argument; `detail` is what its
+    // maker said.
+    kBadMatcherArgument = 4,
 };
 
 struct Refused {
     Refusal why = Refusal::kUnknownProtocol;
+    // More about why, for a person to read, when there is more. Text from
+    // the other end: shown, never acted on.
+    std::string detail;
 };
 
 struct Answer {
