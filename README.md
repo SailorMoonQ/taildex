@@ -781,6 +781,55 @@ class LetterFormat final : public taildex::Format {
 
 It is given to a stream with `options.format = std::make_shared<LetterFormat>();`.
 
+## How it reads the disk
+
+taildex only ever reads. It opens a log read-only, never writes to it, never
+locks it and never asks the kernel to flush anything, so it cannot corrupt a
+log or get in its writer's way, and it adds no wear to a disk: wear comes
+from writing.
+
+**Opening a log** reads it once, front to back, in reads of up to a megabyte,
+to find where the lines are. The text is not kept. That is the one time the
+whole file is read: a day of the flood, 924 MiB, takes under a second from
+the page cache and as long as the disk needs otherwise.
+
+**Following it** is a look at each file every tick, a tenth of a second
+apart unless you choose otherwise. A look is:
+
+- one `stat()` of the path and one `fstat()` of the open file: how long it is
+  now, and whether the path still names the same file;
+- two small reads, 64 bytes at the start and 16 just below where it has read
+  to, which is how a log that was cut to nothing and written again is told
+  from one that only grew;
+- when the file has grown, one read of the bytes that are new, from where the
+  last one ended. Nothing already read is read again.
+
+So a file with nothing new costs four system calls and 80 bytes a tick,
+whatever its size. There is no watcher thread and no `inotify`: the same
+loop works for any `Source`, a file or not.
+
+**Showing rows** reads the text of the rows on the screen, a few kilobytes,
+when they are first shown or scrolled to. The Qt model keeps the last
+thousand or so rows it read, so moving about nearby reads nothing.
+
+**None of this is the disk being hit ten times a second.** A read goes to the
+kernel's page cache first, and what a logger has just written is there
+already, so following a growing log is copying memory. The device is read
+only for what is not cached: when a log is first opened, or when somebody
+scrolls far back in one that has left the cache. Measured on one desktop, a
+page following a log that grows by 500 lines a second uses about 1% of one
+core.
+
+One thing a read can do to a disk is not taildex's but the filesystem's:
+recording when a file was last read. On Linux the default (`relatime`) does
+that only when the file has been written since it was last read, so for a
+growing log it rides along with what the log's own writer changes anyway,
+and a filesystem mounted `noatime` does not record it at all.
+
+While nobody is looking, stop the tick (`LocalViews::SetTicking()`, or
+simply do not call `Poll()`): then nothing is read at all, and the first
+tick afterwards reads what was written meanwhile in one go.
+
 ## Limits
 
 - Rows are physical lines, all drawn at one height. Nothing wraps.
