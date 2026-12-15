@@ -12,6 +12,11 @@ namespace {
 
 constexpr std::size_t kNowhere = std::string_view::npos;
 
+// The pieces the bytes are looked through in: from this small, doubling up
+// to this large.
+constexpr std::size_t kFirstPieceBytes = 64;
+constexpr std::size_t kLargestPieceBytes = 64 * 1024;
+
 char LowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
 // Where `byte` next is in `bytes` at or after `from`.
@@ -39,20 +44,36 @@ std::size_t FindIgnoringAsciiCase(std::string_view bytes, std::string_view lower
 
     // The places it could begin: where its first character is, written
     // either way when that is a letter. Each way is looked for with memchr,
-    // which is what makes this fast, and the nearer one is tried first.
-    const std::string_view begins = bytes.substr(0, bytes.size() - lowered.size() + 1);
+    // which is what makes this fast.
+    //
+    // They are looked for a piece of the bytes at a time, pieces that double
+    // from small: one way may be nowhere while the other is in the next few
+    // bytes, and looking for the first to the end of the bytes each time
+    // would cost the whole of them for every word found. So finding a word
+    // costs about the distance to it.
+    const std::size_t begins_end = bytes.size() - lowered.size() + 1;
     const char first = lowered.front();
     const bool is_letter = first >= 'a' && first <= 'z';
     const char other = is_letter ? static_cast<char>(first - 'a' + 'A') : first;
 
-    std::size_t as_written = Next(begins, first, from);
-    std::size_t the_other_way = is_letter ? Next(begins, other, from) : kNowhere;
-    while (as_written != kNowhere || the_other_way != kNowhere) {
-        const std::size_t at = std::min(as_written, the_other_way);
-        if (IsAt(bytes, at, lowered)) return at;
+    std::size_t piece_begin = from;
+    std::size_t piece_size = kFirstPieceBytes;
+    while (piece_begin < begins_end) {
+        const std::size_t piece_end = std::min(begins_end, piece_begin + piece_size);
+        const std::string_view piece = bytes.substr(0, piece_end);
 
-        if (as_written == at) as_written = Next(begins, first, at + 1);
-        if (the_other_way == at) the_other_way = Next(begins, other, at + 1);
+        std::size_t as_written = Next(piece, first, piece_begin);
+        std::size_t the_other_way = is_letter ? Next(piece, other, piece_begin) : kNowhere;
+        while (as_written != kNowhere || the_other_way != kNowhere) {
+            const std::size_t at = std::min(as_written, the_other_way);
+            if (IsAt(bytes, at, lowered)) return at;
+
+            if (as_written == at) as_written = Next(piece, first, at + 1);
+            if (the_other_way == at) the_other_way = Next(piece, other, at + 1);
+        }
+
+        piece_begin = piece_end;
+        piece_size = std::min(piece_size * 2, kLargestPieceBytes);
     }
 
     return kNowhere;

@@ -64,13 +64,24 @@ TEST_CASE("it says where the word first is from a place on, and nowhere when it 
     CHECK(FindIgnoringAsciiCase("ab", "ab", 9) == std::string_view::npos);
 }
 
+TEST_CASE("a word is found across the pieces the bytes are looked through in, wherever it lies on their edges") {
+    for (std::size_t before = 0; before < 400; ++before) {
+        const std::string bytes = std::string(before, '.') + "Wanted" + std::string(300, '.');
+
+        INFO("after " << before << " bytes");
+        REQUIRE(FindIgnoringAsciiCase(bytes, "wanted", 0) == before);
+        REQUIRE(FindIgnoringAsciiCase(bytes, "wanted", before) == before);
+        REQUIRE(FindIgnoringAsciiCase(bytes, "wanted", before + 1) == std::string_view::npos);
+    }
+}
+
 TEST_CASE("it finds what looking through a lower-case copy finds, for any bytes and any word") {
     std::mt19937_64 random(7);
     constexpr std::string_view kAlphabet = "aAbB tT\n%\xC3\xA9";
 
     for (int round = 0; round < 20'000; ++round) {
         std::string bytes;
-        for (std::size_t i = random() % 40; i > 0; --i) bytes.push_back(kAlphabet[random() % kAlphabet.size()]);
+        for (std::size_t i = random() % (round % 50 == 0 ? 3000 : 40); i > 0; --i) bytes.push_back(kAlphabet[random() % kAlphabet.size()]);
         std::string word;
         for (std::size_t i = random() % 4; i > 0; --i) word.push_back(kAlphabet[random() % kAlphabet.size()]);
         word = LowerAscii(word);

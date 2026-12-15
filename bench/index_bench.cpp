@@ -574,6 +574,12 @@ int MeasureFilter(const LogFile& log) {
     some_word.words = {"depth 7"};
     FillOnce(session, log, some_word, "a word some records have");
 
+    // In very many records, and its capital hardly anywhere: what somebody
+    // types first.
+    taildex::Filter common_word;
+    common_word.words = {"camera"};
+    FillOnce(session, log, common_word, "a word many records have");
+
     taildex::Filter absent_word;
     absent_word.words = {"no such words anywhere"};
     FillOnce(session, log, absent_word, "a word no record has");

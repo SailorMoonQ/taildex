@@ -748,10 +748,29 @@ view 1.6 seconds after the session is made.
 Filling a filtered view over a log that is already in a session, a megabyte
 of budget a call:
 
-| A day of | By level | By a word no record has | By a word some records have |
-| --- | --- | --- | --- |
-| the flood, 43.6 million rows, 924 MiB | 0.4 s | 0.7 s | 1.1 s |
-| the steady log, 5.2 million rows, 332 MiB | 0.1 s | 0.2 s | 0.3 s |
+| A day of | By level | By a word no record has | One in fifty have | One in four have |
+| --- | --- | --- | --- | --- |
+| the flood, 43.6 million rows, 924 MiB | 0.4 s | 0.7 s | 1.1 s | 1.3 s |
+| the steady log, 5.2 million rows, 332 MiB | 0.1 s | 0.2 s | 0.3 s | 0.8 s |
+
+**That is one stream, with no escape sequences in it.** Two other shapes
+were measured, six hours of the steady log each, 1.3 million rows a stream:
+
+| | By level | By a word |
+| --- | --- | --- |
+| One stream | 0.03 s | 0.05 to 0.2 s |
+| The same stream with a colour on every line | 0.03 s | 0.7 s |
+| Four such streams, their records alternating line by line | 2.8 s | 4.8 s |
+
+A log with colour in it is gone through a record at a time, as every log
+was before. Streams whose records alternate cost half a microsecond a row
+before any text is read: every row is a run of its own in the session's
+timeline, and finding the run a row is in looks through a block of runs each
+time. Going from one run to the next without looking it up again is not
+done. Until this was measured it was ten times worse: the lines of one
+stream's index were kept at a time, and with streams alternating they were
+fetched again, a thousand of them, for every record; 49 s for those four
+streams. They are kept for each stream now.
 
 A level filter reads no text, only what the index says of each line. A word
 filter reads the log again each time the filter is changed, for each view,
@@ -764,7 +783,9 @@ word in two cases: an escape sequence in the middle of it, which text has
 lost, and a word that holds the character text has where bytes were not
 UTF-8. A stretch with an escape in it, and a filter with such a word, are
 gone through a record at a time as before, at 250 MiB a second; before this
-every filter by a word was, and the flood took 3.7 s. With the file dropped
+every filter by a word was, and the flood took 3.7 s. While a view is being
+filled it may hold the megabyte it is looking through from one call to the
+next; it holds none once it has looked at everything. With the file dropped
 from the page cache first the flood took 1.0 s instead of 0.7 (NVMe; a
 slower disk will show).
 
@@ -987,6 +1008,16 @@ record that passed left out with what follows), two in code that changed
 nothing, which was removed, and one that only made it slower. A test also
 found that the megabyte looked through was kept by a view that had done
 with it: a string assigned an empty one keeps its room.
+
+Two things the benchmark's own words did not show, and a review did. Looking
+for a word cost the rest of the megabyte each time when the word's first
+letter, written the other way, was nowhere near: a common word in lower case
+took 8 s over the steady log where it had taken 2. It is looked for a piece
+at a time now, pieces that double, so that finding a word costs the distance
+to it, and the benchmark has such a word. And a word that is not UTF-8
+itself can be a part of the character text has where bytes were not: such a
+filter gave one view a little at a time and another all at once. It goes the
+old way now, and the property test has such words.
 
 The README tells a page how to know that everything has been read: a tick
 that leaves nothing to do. What it promises of that moment is a test: with a

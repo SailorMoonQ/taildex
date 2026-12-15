@@ -192,7 +192,7 @@ std::string RandomLeveledText(std::mt19937_64& random, std::size_t lines) {
 }
 
 Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
-    constexpr std::string_view kWords[] = {"alpha", "beta", "GAMMA", "under", "t1", "zzz", "", "\xEF\xBF\xBD", "caf\xC3\xA9", "e\xEF\xBF\xBDt"};
+    constexpr std::string_view kWords[] = {"alpha", "beta", "GAMMA", "under", "t1", "zzz", "", "\xEF\xBF\xBD", "caf\xC3\xA9", "e\xEF\xBF\xBDt", "\xBD", "\xBF\xBD", "\xEF\xBF"};
 
     Filter filter;
     for (bool& level : filter.levels) level = random() % 4 != 0;
@@ -751,6 +751,26 @@ TEST_CASE("a word that holds the character put where bytes were not text is foun
     FillUp(streams.session, view);
 
     CHECK(RowsOf(view) == Rows{"0:t1 I bro\xEF\xBF\xBDken"});
+}
+
+TEST_CASE("a word that is a part of the character put where bytes were not text is found the same, however much is taken at a time") {
+    std::string text;
+    for (int record = 0; record < 200; ++record) text += record == 150 ? "t1 I bro\xffken\n" : "t1 I nothing here\n";
+    Streams a_little;
+    a_little.Add(text + "t2 I end\n");
+    Streams a_lot;
+    a_lot.Add(text + "t2 I end\n");
+    View little_at_a_time(a_little.session, WithWords({"\xBD"}));
+    View much_at_a_time(a_lot.session, WithWords({"\xBD"}));
+    while (!a_little.session.Poll(kNoBudget).caught_up) {
+    }
+
+    while (!little_at_a_time.Advance(7).caught_up) {
+    }
+    FillUp(a_lot.session, much_at_a_time);
+
+    CHECK(RowsOf(little_at_a_time) == Rows{"0:t1 I bro\xEF\xBF\xBDken"});
+    CHECK(RowsOf(much_at_a_time) == RowsOf(little_at_a_time));
 }
 
 TEST_CASE("of several words, records are left out up to where the rarest is, and all must still be in one record") {

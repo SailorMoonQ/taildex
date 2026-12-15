@@ -31,7 +31,7 @@ lines, 924 MiB):
 | Memory for the index | 2.2 bytes a line, 90 MiB |
 | From opening the file to the last row on the screen | under 2 s |
 | A filter by level, over the whole day | 0.4 s |
-| A filter by a word, over the whole day | 0.7 to 1.1 s |
+| A filter by a word, over the whole day | 0.7 to 1.3 s |
 | A screen of rows after a jump to anywhere | 62 microseconds |
 | Items a Qt Quick page makes | the rows that fit the window, 35 |
 
@@ -980,7 +980,10 @@ What to know:
 - What a session holds grows with the number of lines it has read, 2.2 bytes
   a line, and is given back when the session is destroyed: make one when
   somebody starts to look and drop it when they stop.
-- A view merges tens of streams well, not hundreds.
+- A view merges tens of streams well, not hundreds. Filtering streams whose
+  records alternate line by line is slower than filtering one: about a
+  second for every million rows, where one stream takes a tenth of that or
+  less.
 - Compressed files, a persistent index and collapsing repeated lines are not
   there.
 

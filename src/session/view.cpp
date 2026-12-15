@@ -33,7 +33,7 @@ constexpr std::uint32_t kLeftOut = 0;
 constexpr std::uint32_t kLetThrough = 1;
 
 // How many lines of an index are fetched at a time while going through it.
-constexpr std::size_t kLinesAtATime = 1024;
+constexpr std::size_t kLinesAtATime = 256;
 
 // How much text is read at a time when a record is searched for words.
 constexpr std::size_t kTextAtATimeBytes = 1024 * 1024;
@@ -186,9 +186,14 @@ class View::Impl {
     std::uint64_t one_by_one_before_ = 0;
 
     // Lines of one stream's index, kept while they are gone through in order.
-    std::vector<index::LineSpan> lines_;
-    StreamId lines_stream_ = 0;
-    std::uint64_t lines_first_ = 0;
+    // For each stream its own: streams whose records alternate are gone
+    // through a record of each in turn, and one stream's lines kept in place
+    // of another's each time would be fetched again for every record.
+    struct LinesKept {
+        std::uint64_t first = 0;
+        std::vector<index::LineSpan> lines;
+    };
+    std::vector<LinesKept> lines_;
 };
 
 View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session) { SetFilter(std::move(filter)); }
@@ -230,10 +235,11 @@ void View::Impl::SetFilter(Filter filter) {
     for (const std::string& word : filter_.words) words_.push_back(Lowered(word));
 
     // Bytes are looked through for a word in place of text only when the two
-    // cannot differ about it: text has a replacement character where bytes
-    // were not UTF-8, so a word that holds one may be in text alone.
+    // cannot differ about it. Text has a replacement character where bytes
+    // were not UTF-8, so a word that holds one, or a part of one, which a
+    // word that is not UTF-8 itself may, can be in text and not in bytes.
     can_leave_out_together_ = !words_.empty() && std::none_of(words_.begin(), words_.end(), [](const std::string& word) {
-        return word.find(kReplacementCharacter) != std::string::npos;
+        return word.find(kReplacementCharacter) != std::string::npos || text::ToValidUtf8(word) != word;
     });
 
     Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
@@ -306,7 +312,10 @@ std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::ui
 std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
 
 std::size_t View::Impl::MemoryBytes() const {
-    return rows_.MemoryBytes() + lines_.capacity() * sizeof(index::LineSpan) + stretch_.bytes.capacity();
+    std::size_t bytes = rows_.MemoryBytes() + stretch_.bytes.capacity() + lines_.capacity() * sizeof(LinesKept);
+    for (const LinesKept& kept : lines_) bytes += kept.lines.capacity() * sizeof(index::LineSpan);
+
+    return bytes;
 }
 
 void View::Impl::StartOver() {
@@ -334,14 +343,16 @@ bool View::Impl::LetsThrough(StreamId stream, Level level) const {
 index::LineSpan View::Impl::LineAt(StreamId stream, std::uint64_t line) {
     // Lines are gone through in order, so the ones just after the last one
     // asked for are kept. What an index says of a line never changes.
-    const bool kept = stream == lines_stream_ && line >= lines_first_ && line - lines_first_ < lines_.size();
-    if (!kept) {
-        lines_ = session_.IndexOf(stream).Lines(line, kLinesAtATime);
-        lines_stream_ = stream;
-        lines_first_ = line;
+    if (stream >= lines_.size()) lines_.resize(std::size_t{stream} + 1);
+
+    LinesKept& kept = lines_[stream];
+    const bool is_kept = line >= kept.first && line - kept.first < kept.lines.size();
+    if (!is_kept) {
+        kept.lines = session_.IndexOf(stream).Lines(line, kLinesAtATime);
+        kept.first = line;
     }
 
-    return lines_[static_cast<std::size_t>(line - lines_first_)];
+    return kept.lines[static_cast<std::size_t>(line - kept.first)];
 }
 
 bool View::Impl::IsSettled(const TextSeen& seen) { return seen.matcher_passed && seen.words_missing == 0; }
