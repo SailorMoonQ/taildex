@@ -14,6 +14,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -626,6 +627,70 @@ TEST_CASE("an argument a matcher does not take shows nothing, and says what the 
     CHECK(problem->fault == taildex::FilterFault::kBadMatcherArgument);
     CHECK(problem->detail == "not a number of lines");
     CHECK_FALSE(view.Problem().has_value());
+}
+
+TEST_CASE("a matcher that throws has failed: the view empties in another generation, and says what was thrown") {
+    Streams streams;
+    const StreamId stream = streams.Add("t1 I one\nt2 I two\nt3 I boom\nt4 I four\n");
+    View view(streams.session, WithMatcher("throws", "boom"));
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    const ViewState before = view.Advance(2);
+    const Rows rows_before = RowsOf(view);
+
+    const ViewState after = view.Advance(kNoBudget);
+    streams.sources[stream]->Append("t5 I five\n");
+    FillUp(streams.session, view);
+
+    CHECK(rows_before == Rows{"0:t1 I one"});
+    CHECK(after.generation > before.generation);
+    CHECK(RowsOf(view).empty());
+    REQUIRE(view.Problem().has_value());
+    CHECK(view.Problem()->fault == taildex::FilterFault::kMatcherFailed);
+    CHECK(view.Problem()->detail == "thrown at boom");
+}
+
+TEST_CASE("a view whose matcher failed is filled again when its filter is set again") {
+    Streams streams;
+    streams.Add("t1 I one\nt2 I boom\nt3 I end\n");
+    View view(streams.session, WithMatcher("throws", "boom"));
+    FillUp(streams.session, view);
+
+    view.SetFilter(WithMatcher("throws", "nothing says this"));
+    FillUp(streams.session, view);
+
+    CHECK_FALSE(view.Problem().has_value());
+    CHECK(RowsOf(view) == Rows{"0:t1 I one", "0:t2 I boom", "0:t3 I end"});
+}
+
+TEST_CASE("a maker that throws, or hands out nothing, has refused its argument") {
+    Streams streams;
+    streams.session.AddMatcher("thrower", [](std::string_view) -> taildex::MatcherMade { throw std::runtime_error("no good"); });
+    streams.session.AddMatcher("nothing", [](std::string_view) { return taildex::MatcherMade{}; });
+
+    const std::optional<taildex::FilterProblem> thrown = streams.session.ProblemWith(WithMatcher("thrower", "x"));
+    const std::optional<taildex::FilterProblem> nothing = streams.session.ProblemWith(WithMatcher("nothing", "x"));
+
+    REQUIRE(thrown.has_value());
+    CHECK(thrown->fault == taildex::FilterFault::kBadMatcherArgument);
+    CHECK(thrown->detail == "no good");
+    REQUIRE(nothing.has_value());
+    CHECK(nothing->fault == taildex::FilterFault::kBadMatcherArgument);
+}
+
+TEST_CASE("an empty maker takes a matcher's name away, and one under the empty name is never asked") {
+    Streams streams;
+    streams.Add("t1 I one\n");
+    streams.session.AddMatcher("has", nullptr);
+    streams.session.AddMatcher("", taildex::testing::MakeHasMatcher);
+    View no_matcher(streams.session, WithMatcher("", "never asked"));
+
+    FillUp(streams.session, no_matcher);
+    const std::optional<taildex::FilterProblem> taken_away = streams.session.ProblemWith(WithMatcher("has", "one"));
+
+    REQUIRE(taken_away.has_value());
+    CHECK(taken_away->fault == taildex::FilterFault::kUnknownMatcher);
+    CHECK(RowsOf(no_matcher) == Rows{"0:t1 I one"});
 }
 
 TEST_CASE("a matcher given again under a name is the one views made afterwards use") {

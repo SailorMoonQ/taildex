@@ -646,6 +646,54 @@ TEST_CASE("another matcher or another argument under the same serial is another 
     CHECK(by_lines_then_has.end_row == 0);
 }
 
+TEST_CASE("an asker whose matcher threw is told so, and is shown a view again when it asks with a later filter") {
+    Far far;
+    far.Write("I one\nI boom\nI end\n");
+    Look look = LookOf(1);
+    look.filter.matcher = "throws";
+    look.filter.matcher_argument = "boom";
+    const Answer made = far.Ask(look);
+    far.DriveToTheEnd();
+
+    const Answer failed = far.Ask(look);
+    const Answer failed_again = far.Ask(look);
+    look.filter_serial = 2;
+    look.filter.matcher_argument = "nothing says this";
+    far.See(look);
+    far.DriveToTheEnd();
+
+    CHECK(std::holds_alternative<Seen>(made.what));
+    CHECK(WhyRefused(failed) == Refusal::kMatcherFailed);
+    CHECK(std::get<Refused>(failed.what).detail == "thrown at boom");
+    CHECK(WhyRefused(failed_again) == Refusal::kMatcherFailed);
+    CHECK(far.See(look).state.end_row == 3);
+}
+
+TEST_CASE("what a refusal carries of the matcher's words is cut between characters") {
+    ResponderOptions options;
+    options.max_refusal_detail_bytes = 5;
+    Far far(options);
+    far.session.AddMatcher("says", [](std::string_view) {
+        taildex::MatcherMade made;
+        made.error = "caf\xC3\xA9 \xE2\x82\xAC!";
+        return made;
+    });
+    Look whole = LookOf(1);
+    whole.filter.matcher = "says";
+    const Answer five_bytes = far.Ask(whole);
+    ResponderOptions shorter = options;
+    shorter.max_refusal_detail_bytes = 4;
+    far.responder.SetOptions(shorter);
+    const Answer four_bytes = far.Ask(whole);
+    shorter.max_refusal_detail_bytes = 8;
+    far.responder.SetOptions(shorter);
+    const Answer eight_bytes = far.Ask(whole);
+
+    CHECK(std::get<Refused>(five_bytes.what).detail == "caf\xC3\xA9");
+    CHECK(std::get<Refused>(four_bytes.what).detail == "caf");
+    CHECK(std::get<Refused>(eight_bytes.what).detail == "caf\xC3\xA9 ");
+}
+
 TEST_CASE("a matcher's name and argument longer than the responder takes are refused") {
     ResponderOptions options;
     options.max_matcher_name_bytes = 3;

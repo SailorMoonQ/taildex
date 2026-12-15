@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -177,6 +178,11 @@ StreamId Session::Impl::AddStream(std::string name, std::unique_ptr<Source> sour
 }
 
 void Session::Impl::AddMatcher(std::string name, MatcherMaker maker) {
+    if (maker == nullptr) {
+        matchers_.erase(name);
+        return;
+    }
+
     matchers_.insert_or_assign(std::move(name), std::move(maker));
 }
 
@@ -190,7 +196,16 @@ Session::Impl::MatcherFor Session::Impl::MakeMatcher(const Filter& filter) const
         return made;
     }
 
-    MatcherMade from_maker = maker->second(filter.matcher_argument);
+    // A maker is the caller's code and is given what a filter carries, which
+    // may have come from anywhere. What it throws is an argument refused.
+    MatcherMade from_maker;
+    try {
+        from_maker = maker->second(filter.matcher_argument);
+    } catch (const std::exception& thrown) {
+        from_maker = MatcherMade{nullptr, thrown.what()};
+    } catch (...) {
+        from_maker = MatcherMade{nullptr, "the matcher's maker threw"};
+    }
     if (from_maker.matcher == nullptr) {
         made.problem = FilterProblem{FilterFault::kBadMatcherArgument, std::move(from_maker.error)};
         return made;

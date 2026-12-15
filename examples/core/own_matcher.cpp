@@ -9,6 +9,13 @@
 // taildex has no regular expressions. A matcher is how a caller brings its
 // own rule of a record's text: this one uses the standard library's.
 //
+// It is for a pattern typed by whoever sits at this program. std::regex
+// tries every way a pattern might match: a pattern such as "(a*)*b" keeps it
+// busy for longer than anybody will wait, and nothing can stop a matcher
+// that does not return. Where patterns come from somewhere else, over a wire,
+// use an engine that promises time in proportion to the text.
+//
+#include <cstddef>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -26,6 +33,11 @@
 
 namespace {
 
+// How much of a line the pattern is looked for in. std::regex goes one call
+// deeper for every character a ".*" takes, and on a line of tens of
+// thousands of characters that is more than a stack holds.
+constexpr std::size_t kBytesLookedAt = 2048;
+
 // Passes a record at the first of its lines the pattern is found in.
 class RegexMatcher final : public taildex::Matcher {
  public:
@@ -33,7 +45,10 @@ class RegexMatcher final : public taildex::Matcher {
 
     void Begin() override {}
 
-    bool Take(std::string_view line) override { return std::regex_search(line.begin(), line.end(), pattern_); }
+    bool Take(std::string_view line) override {
+        const std::string_view looked_at = line.substr(0, kBytesLookedAt);
+        return std::regex_search(looked_at.begin(), looked_at.end(), pattern_);
+    }
 
  private:
     std::regex pattern_;

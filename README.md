@@ -861,6 +861,11 @@ one is a regular expression from the standard library, from
 
 <!-- from examples/core/own_matcher.cpp -->
 ```cpp
+// How much of a line the pattern is looked for in. std::regex goes one call
+// deeper for every character a ".*" takes, and on a line of tens of
+// thousands of characters that is more than a stack holds.
+constexpr std::size_t kBytesLookedAt = 2048;
+
 // Passes a record at the first of its lines the pattern is found in.
 class RegexMatcher final : public taildex::Matcher {
  public:
@@ -868,7 +873,10 @@ class RegexMatcher final : public taildex::Matcher {
 
     void Begin() override {}
 
-    bool Take(std::string_view line) override { return std::regex_search(line.begin(), line.end(), pattern_); }
+    bool Take(std::string_view line) override {
+        const std::string_view looked_at = line.substr(0, kBytesLookedAt);
+        return std::regex_search(looked_at.begin(), looked_at.end(), pattern_);
+    }
 
  private:
     std::regex pattern_;
@@ -930,6 +938,24 @@ What to know:
   refused with the same reason, and the Qt model's `WhyRefused()` has it.
 - **What a matcher costs is yours.** It is run on every record the level and
   the stream let through, over the whole log, each time the filter changes.
+  Measured over a day of the flood: 3.2 s for a matcher that looks for a run
+  of characters, 3.7 for the built-in words, and about 11 for the
+  `std::regex` above with a plain pattern, which is 12 ms for each megabyte
+  a view looks at. A page that stutters under a slow matcher is given less
+  to do at a time with `SetBudget()`.
+- **A matcher that does not return stops everything.** taildex has no
+  thread and no clock, so it cannot cut a matcher short. `std::regex` tries
+  every way a pattern might match, and a pattern such as `(a*)*b` keeps it
+  busy for longer than anybody will wait; it also runs out of stack on a
+  long line, which is why the example looks at the start of a line only.
+  That is fine for a pattern typed by whoever sits at the program. **When
+  filters come over a wire, the argument is whatever the other end sent**:
+  a responder bounds its length and nothing else, so use an engine that
+  promises time in proportion to the text, or give the far side no matcher
+  that takes a pattern.
+- **It should not throw.** What a matcher throws is caught: the view
+  empties, in another generation, and `Problem()` says the matcher failed
+  with what it threw. Setting the filter again fills the view again.
 
 ## Limits
 

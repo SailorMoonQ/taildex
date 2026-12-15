@@ -926,6 +926,30 @@ the cleaning (no escape left, well-formed, and unchanged by cleaning again).
 Twenty-three bugs planted in the formats, the timestamps, the cleaning and
 the record folding were each caught by a test.
 
+Matchers are held three ways. The view's property test knows two of its
+own, one that decides line by line and one that can only decide at a
+record's end, and its independent filter says what each lets through, the
+record that may still grow included. The exchange script plays filters with
+matchers that are known, unknown and refused. And what a matcher or its
+maker throws is thrown in tests: the view empties and says so, and so does a
+model. Thirty-three bugs planted in all of it: thirty-one caught as the
+tests stood, and two gaps now tested (a matcher shown lines after it had
+passed, while words were still looked for; a filter taken for the same one
+when only the matcher's name differs).
+
+A soak of random scripts found what none of that had: a mirror refused its
+filter and still holding rows, of a view another asker had left under its
+name. Until refusals of a filter existed, the next answer always put that
+right. A mirror that is refused now empties. Six million scripts held
+afterwards.
+
+The example matcher was run against what a stranger might send. A pattern
+such as `(a*)*b` keeps the standard library's regular expressions busy
+without end on a line of 256 characters, and `.*x` runs them out of stack on
+a line of 32,000, which is what a line may be. The second is why the example
+looks at the start of a line only, and a check holds it to that; the first
+cannot be mended from outside, and the README says what follows from it.
+
 The README tells a page how to know that everything has been read: a tick
 that leaves nothing to do. What it promises of that moment is a test: with a
 stream read a little at a time and a filter set meanwhile, and again with a

@@ -67,6 +67,12 @@ printed before the logger was set up
 2023-11-14T22:13:23Z X no such level, so this carries on the record above
 LOG
 
+{
+    printf '[INFO] [1700000000.000000000] [planner]: '
+    head -c 32000 /dev/zero | tr '\0' 'a'
+    printf '\n'
+} > "$scratch/long.log"
+
 # What the examples must say of those files.
 check_programs() {
     programs=$1
@@ -95,6 +101,15 @@ check_programs() {
   while waiting for a frame"
     if [ "$said" != "$wanted" ]; then
         printf 'FAIL: own_matcher said:\n%s\nand not:\n%s\n' "$said" "$wanted" >&2
+        exit 1
+    fi
+
+    # A line as long as a line may be, and a pattern that takes all of it:
+    # the standard library's regular expressions run out of stack on that,
+    # which is why the example looks at the beginning of a line only.
+    said=$("$programs/own_matcher" "$scratch/long.log" '.*no such thing')
+    if [ -n "$said" ]; then
+        echo "FAIL: own_matcher found in a long line what is not there" >&2
         exit 1
     fi
 

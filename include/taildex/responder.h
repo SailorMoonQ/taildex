@@ -102,9 +102,10 @@ class Responder {
     //                               answered; no new asker gets one until
     //                               fewer are held than may be.
     //   a smaller filter than a     that asker is refused from then on, since
-    //   view held has               every question repeats its filter. Its
-    //                               view stays, counts as quiet, and goes
-    //                               when the maker drops it.
+    //   view held has               every question repeats its filter, and
+    //                               its mirror empties. Its view stays,
+    //                               counts as quiet, and goes when the maker
+    //                               drops it.
     //   smaller answers             the next answer is that small.
     void SetOptions(const ResponderOptions& options);
     [[nodiscard]] const ResponderOptions& Options() const;
@@ -135,6 +136,7 @@ class Responder {
     [[nodiscard]] bool FilterIsTooLarge(const Filter& filter) const;
     // The refusal of `filter`, when the session cannot apply it.
     [[nodiscard]] std::optional<Answer> RefusalOf(const Filter& filter) const;
+    [[nodiscard]] Answer RefusalFor(const FilterProblem& problem) const;
     [[nodiscard]] Held* Find(AskerId asker);
     // The rows of `view` that `look` asks for, as many as an answer takes.
     [[nodiscard]] std::vector<Row> RowsFor(View& view, const ViewState& state, const Look& look) const;

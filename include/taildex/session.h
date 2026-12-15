@@ -96,7 +96,9 @@ class Session {
     // A rule of the caller's own for filters to name (matcher.h). Given
     // before the views that use it: a view takes its matcher when it is made
     // and when its filter is set. A name given again replaces the maker for
-    // views made or filtered afterwards.
+    // views made or filtered afterwards, and given with an empty maker is
+    // taken away. One given under the empty name is never asked: in a filter
+    // that name means none.
     void AddMatcher(std::string name, MatcherMaker maker);
 
     // Why `filter` cannot be applied here, if it cannot: it names a matcher

@@ -37,6 +37,8 @@ QString Said(const taildex::Refused& refused) {
             return QStringLiteral("the filter names a matcher that is not there");
         case taildex::Refusal::kBadMatcherArgument:
             return QStringLiteral("the filter's matcher does not take that: %1").arg(QString::fromStdString(refused.detail));
+        case taildex::Refusal::kMatcherFailed:
+            return QStringLiteral("the filter's matcher failed: %1").arg(QString::fromStdString(refused.detail));
     }
 
     return QString();

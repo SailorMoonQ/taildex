@@ -25,6 +25,21 @@ namespace {
 // How many rows are read from a view at a time while an answer is filled.
 constexpr std::size_t kRowsAtATime = 32;
 
+// At most `max_bytes` of `text`, which is well-formed UTF-8, ending on a
+// whole character.
+std::string CutBetweenCharacters(std::string text, std::size_t max_bytes) {
+    if (text.size() <= max_bytes) return text;
+
+    text.resize(max_bytes);
+    if (text::MissingAtEnd(text) == 0) return text;
+
+    // The bytes of the character the cut fell in: the ones that carry it
+    // on, then the one that began it.
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) text.pop_back();
+    if (!text.empty()) text.pop_back();
+    return text;
+}
+
 Answer Refuse(Refusal why) {
     Answer answer;
     answer.what = Refused{why, {}};
@@ -196,6 +211,10 @@ Answer Responder::ReplyTo(const Look& look) {
     }
     held->drives_since_asked = 0;
 
+    // A view whose matcher threw is empty, and its asker is told why
+    // instead of being shown an empty view.
+    if (const std::optional<FilterProblem> problem = held->view.Problem()) return RefusalFor(*problem);
+
     Seen seen;
     seen.asker = look.asker;
     seen.filter_serial = held->filter_serial;
@@ -246,22 +265,31 @@ bool Responder::FilterIsTooLarge(const Filter& filter) const {
 }
 
 std::optional<Answer> Responder::RefusalOf(const Filter& filter) const {
-    std::optional<FilterProblem> problem = session_.ProblemWith(filter);
+    const std::optional<FilterProblem> problem = session_.ProblemWith(filter);
     if (!problem) return std::nullopt;
 
-    // What the maker said is the caller's text: as much of it as a refusal
-    // carries, and well-formed whatever it was.
+    return RefusalFor(*problem);
+}
+
+Answer Responder::RefusalFor(const FilterProblem& problem) const {
     Refused refused;
-    switch (problem->fault) {
+    switch (problem.fault) {
         case FilterFault::kUnknownMatcher:
             refused.why = Refusal::kUnknownMatcher;
             break;
         case FilterFault::kBadMatcherArgument:
             refused.why = Refusal::kBadMatcherArgument;
             break;
+        case FilterFault::kMatcherFailed:
+            refused.why = Refusal::kMatcherFailed;
+            break;
     }
-    const std::string_view detail = std::string_view(problem->detail).substr(0, options_.max_refusal_detail_bytes);
-    refused.detail = text::ToValidUtf8(detail);
+
+    // What a maker or a matcher said is the caller's text: well-formed
+    // whatever it was, and as much of it as a refusal carries, cut between
+    // characters.
+    std::string detail = text::ToValidUtf8(problem.detail);
+    refused.detail = CutBetweenCharacters(std::move(detail), options_.max_refusal_detail_bytes);
 
     Answer answer;
     answer.what = std::move(refused);

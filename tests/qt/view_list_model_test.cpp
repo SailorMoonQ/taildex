@@ -34,6 +34,7 @@
 
 #include "support/bad_wire.h"
 #include "support/letter_levels.h"
+#include "support/test_matchers.h"
 #include "taildex/exchange.h"
 #include "taildex/format.h"
 #include "taildex/memory_source.h"
@@ -266,6 +267,49 @@ TEST_CASE("a model that is destroyed has its view dropped") {
     CHECK(views_with_both == 2);
     REQUIRE(far.responder.Views().size() == 1);
     CHECK(far.responder.Views().front().asker == second->Asker());
+}
+
+TEST_CASE("a model that is refused the view it held is reset once, and has no rows") {
+    Local local;
+    local.far.sources[0]->Append("I one\nE two\nI three\n");
+    Filter with_words;
+    with_words.words = {"one", "o"};
+    local.model->SetFilter(with_words);
+    local.TickToTheEnd();
+    const int rows_held = local.model->rowCount();
+    const Signals sent(*local.model);
+    taildex::ResponderOptions fewer_words = local.far.responder.Options();
+    fewer_words.max_filter_words = 1;
+
+    local.far.responder.SetOptions(fewer_words);
+    local.TickToTheEnd();
+
+    CHECK(rows_held == 1);
+    CHECK(sent.resets == 1);
+    CHECK(local.model->rowCount() == 0);
+    REQUIRE(local.model->WhyRefused().has_value());
+    CHECK(local.model->WhyRefused()->why == taildex::Refusal::kFilterTooLarge);
+}
+
+TEST_CASE("a model whose matcher threw is reset, has no rows, and says what was thrown") {
+    Local local;
+    taildex::testing::AddTestMatchers(local.far.session);
+    local.far.sources[0]->Append("I one\nI two\n");
+    Filter filter;
+    filter.matcher = "throws";
+    filter.matcher_argument = "boom";
+    local.model->SetFilter(filter);
+    local.TickToTheEnd();
+    const int rows_held = local.model->rowCount();
+
+    local.far.sources[0]->Append("I boom\n");
+    local.TickToTheEnd();
+
+    CHECK(rows_held == 2);
+    CHECK(local.model->rowCount() == 0);
+    REQUIRE(local.model->WhyRefused().has_value());
+    CHECK(local.model->WhyRefused()->why == taildex::Refusal::kMatcherFailed);
+    CHECK(local.model->WhyRefused()->detail == "thrown at boom");
 }
 
 TEST_CASE("how far apart ticks are can be changed while they run") {

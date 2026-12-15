@@ -10,9 +10,13 @@
 //             It can only decide once the record has ended, so it answers
 //             no to every line. An argument that is not a number is refused.
 //
+// And one that does what a matcher should not: "throws" passes every line but
+// one that holds its argument, at which it throws.
+//
 #include <charconv>
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -68,9 +72,30 @@ inline MatcherMade MakeLinesMatcher(std::string_view argument) {
     return made;
 }
 
+class ThrowingMatcher final : public Matcher {
+ public:
+    explicit ThrowingMatcher(std::string_view at) : at_(at) {}
+
+    void Begin() override {}
+    bool Take(std::string_view line) override {
+        if (line.find(at_) != std::string_view::npos) throw std::runtime_error("thrown at " + at_);
+        return true;
+    }
+
+ private:
+    std::string at_;
+};
+
+inline MatcherMade MakeThrowingMatcher(std::string_view argument) {
+    MatcherMade made;
+    made.matcher = std::make_unique<ThrowingMatcher>(argument);
+    return made;
+}
+
 inline void AddTestMatchers(Session& session) {
     session.AddMatcher("has", MakeHasMatcher);
     session.AddMatcher("lines", MakeLinesMatcher);
+    session.AddMatcher("throws", MakeThrowingMatcher);
 }
 
 }  // namespace taildex::testing

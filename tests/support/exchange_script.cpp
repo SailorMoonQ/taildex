@@ -603,6 +603,7 @@ class MirrorRun {
         options.rounds_before_asking_again = 3;
         options.max_row_bytes = 64;
         options.max_streams = 4;
+        options.max_refusal_detail_bytes = 100;
         return options;
     }
 
@@ -675,7 +676,8 @@ class MirrorRun {
         answer.id = bytes.Next() % 4 == 0 ? last_asked_ + 1 : last_asked_;
         const std::uint8_t kind = bytes.Next() % 16;
         if (kind == 0) {
-            answer.what = Refused{static_cast<Refusal>(bytes.Next()), {}};
+            // With something said of why, of any length.
+            answer.what = Refused{static_cast<Refusal>(bytes.Next()), std::string(std::size_t{bytes.Next()} * 16, 'x')};
         } else if (kind == 1) {
             answer.what = Left{kAsker};
         } else {
@@ -804,6 +806,11 @@ class MirrorRun {
 
         // 256 rows of at most 64 bytes, and what holds them.
         if (mirror_.MemoryBytes() > 512 * 1024) Fail("the mirror holds more than it said it would");
+
+        const std::optional<Refused> refused = mirror_.WhyRefused();
+        if (refused && refused->detail.size() > Options().max_refusal_detail_bytes) {
+            Fail("the mirror kept more of a refusal than it said it would");
+        }
     }
 
     ViewMirror mirror_;

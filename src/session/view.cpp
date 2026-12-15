@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string>
@@ -98,6 +99,8 @@ class View::Impl {
     };
 
     void StartOver();
+    // The matcher threw: the view empties and says so.
+    void FailTheMatcher(std::string detail);
     [[nodiscard]] bool LetsThrough(StreamId stream, Level level) const;
     // What reading some of a record's lines showed, and what it cost.
     struct TextRead {
@@ -153,14 +156,31 @@ View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session) { Se
 ViewState View::Impl::Advance(std::size_t budget) {
     if (session_.State().generation != session_generation_) StartOver();
 
-    std::size_t spent = 0;
-    while (spent < budget && looked_at_ < session_.Rows().RowCount()) {
-        const Looked looked = LookAtNext();
-        spent += looked.cost;
-        if (looked.waits) break;
+    // A matcher is the caller's code. What it throws does not leave here: a
+    // view half way through a record could not be gone on with.
+    try {
+        std::size_t spent = 0;
+        while (spent < budget && looked_at_ < session_.Rows().RowCount()) {
+            const Looked looked = LookAtNext();
+            spent += looked.cost;
+            if (looked.waits) break;
+        }
+    } catch (const std::exception& thrown) {
+        FailTheMatcher(thrown.what());
+    } catch (...) {
+        FailTheMatcher("the matcher threw");
     }
 
     return State();
+}
+
+void View::Impl::FailTheMatcher(std::string detail) {
+    matcher_.reset();
+    problem_ = FilterProblem{FilterFault::kMatcherFailed, std::move(detail)};
+
+    // What the view showed was chosen by a matcher that can no longer be
+    // asked: it shows nothing, in another generation.
+    StartOver();
 }
 
 void View::Impl::SetFilter(Filter filter) {

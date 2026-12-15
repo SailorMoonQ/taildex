@@ -38,6 +38,21 @@
 // clock or a counter would make views that disagree with themselves. It is
 // used from the thread the session is used from.
 //
+// IT SHOULD NOT THROW. taildex gives errors as values, and so should a
+// matcher's maker: an argument it does not take is MatcherMade::error. What
+// is thrown all the same, by a maker or by a matcher, is caught. A maker that
+// throws has refused its argument. A matcher that throws has failed: the
+// view it was filling empties, in another generation, shows nothing more,
+// and says so (View::Problem, and across a wire a refusal). It is not asked
+// again until the filter is set again.
+//
+// THE ARGUMENT MAY COME FROM ANYWHERE. When filters arrive over a wire, the
+// argument is whatever the other end sent, and it is handed to the caller's
+// code. A responder bounds its length and nothing else. A matcher that can
+// be made to run for ever or to exhaust the stack by a chosen pattern, as a
+// backtracking regular expression engine can, has to be bounded where it is
+// made.
+//
 // WHAT IT COSTS is the caller's: a matcher is shown every line of every
 // record that the other conditions let through, until it says the record
 // passes. The view counts the bytes it reads towards its budget, not the
@@ -76,7 +91,8 @@ struct MatcherMade {
 
 // Makes a matcher for one view from the argument its filter carries. Called
 // once for each view and each change of its filter, and once more to see
-// whether an argument is good before a view is made for it.
+// whether an argument is good before a view is made for it. It may hand out
+// neither a matcher nor an error; that too is an argument refused.
 using MatcherMaker = std::function<MatcherMade(std::string_view argument)>;
 
 }  // namespace taildex

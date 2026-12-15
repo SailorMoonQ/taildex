@@ -200,6 +200,10 @@ enum class Refusal {
     // The filter's matcher does not take the argument; `detail` is what its
     // maker said.
     kBadMatcherArgument = 4,
+    // The filter's matcher threw while it was filling the view, which is
+    // empty now; `detail` is what it threw. Asked with another filter, or
+    // with the same one counted as a later one, the view is filled again.
+    kMatcherFailed = 5,
 };
 
 struct Refused {

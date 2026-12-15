@@ -135,6 +135,8 @@ enum class FilterFault {
     kUnknownMatcher = 0,
     // The matcher does not take that argument.
     kBadMatcherArgument = 1,
+    // The matcher threw while it was shown a record. It is not asked again.
+    kMatcherFailed = 2,
 };
 
 struct FilterProblem {
