@@ -103,6 +103,15 @@ Leave `TAILDEX_BUILD_QT` out and nothing of taildex needs Qt.
   `kNone` 0 (the record names no level), `kTrace` 1, `kDebug` 2, `kInfo` 3,
   `kWarn` 4, `kError` 5, `kFatal` 6 (which is also what a logger's
   "critical" is).
+- A **filter** (`taildex::Filter`) has three parts, and a record must pass
+  all of them. `levels` is a `std::array<bool, 7>` by level number, all true
+  unless told: `LevelsFrom(Level::kWarn)` is warnings and worse, and
+  `levels.fill(false)` followed by `levels[LevelIndex(Level::kError)] = true`
+  is errors alone. `streams_left_out` lists streams by the number
+  `AddStream()` gave them. `words` must each be somewhere in the record's
+  text: plain substrings of the whole line, its timestamp and name included,
+  with the case of ASCII letters ignored. Cutting what somebody typed into
+  words is yours.
 - A view only changes at its ends: rows are added at the end and never moved,
   so a row number goes on meaning the same line. When that cannot hold (a
   file was cut or replaced, the filter was changed) the view starts another
@@ -430,20 +439,30 @@ What to know when you make it yours:
   shows a `RowWindowModel`, which holds only the rows on the screen. Its
   properties are the scrolling: `sourceRows` (how many rows the view has),
   `windowRows` (how many fit, which the page sets), `firstRow` (the row at
-  the top), `followsEnd` (stay at the end as rows arrive; moving away from
-  the end clears it), and `scrollBy(rows)`. It scrolls by whole rows.
-- **What a row says.** In a delegate: `text`, `level` (a level's number; a
-  line under a record's first has its record's), `name`, `time`
-  (nanoseconds since the epoch, or undefined), `messageStart` (where in
-  `text` the message begins), `startsRecord` (false for a line that carries
-  a record on), `stream`, `line`, `cut`, `error`, and `here` (false while a
-  row's text is on its way, which only happens when the view is in another
-  process).
+  the top), `followsEnd` (stay at the end as rows arrive; true to begin
+  with, and moving away from the end clears it), and `scrollBy(rows)`. Each
+  is a C++ accessor of the same name too. It scrolls by whole rows.
+- **What a row says.** In a delegate: `text`, `level` (a level's number),
+  `name`, `time` (nanoseconds since the epoch), `messageStart` (where in
+  `text` the message begins, counted as a QML string counts),
+  `startsRecord`, `stream` (the number `AddStream()` gave), `line`, `cut`,
+  `error`, and `here` (false while a row's text is on its way, which only
+  happens when the view is in another process). A line that carries a record
+  on has `startsRecord` false and its record's `level`, and no `name`,
+  `time` or `messageStart` of its own: those are on the record's first row.
+  From C++ the same is `model.data(model.index(row), ViewListModel::TextRole)`
+  and the other roles, for any row of the view and not only the ones on the
+  screen.
 - **There are two models, and each has its part.** The `ViewListModel` is
   the view: the filter (`SetFilter()`), the counts (`CountsSoFar()`), the
-  state of each stream (`Streams()`), the rows of the record a row belongs
-  to (`RecordOf()`, for a page that selects or copies whole records), and
-  `viewRowCount`. The `RowWindowModel` is what the page draws.
+  state of each stream (`Streams()`), and `viewRowCount`. The
+  `RowWindowModel` is what the page draws.
+- **Whole records.** `ViewListModel::RecordOf(row)` gives a
+  `std::optional<taildex::RecordRows>`: `first_row` and `row_count`, in the
+  model's rows, of the record the row is in. That is what a page that
+  selects or copies whole records asks. It is empty for a row the view does
+  not have, and, when the view is in another process, until the answer has
+  come.
 - **After `SetFilter()`** the model is empty until the next tick and then
   holds what passes. The window is at the end of it when it follows the end,
   and at its first row when it does not.
@@ -456,7 +475,13 @@ What to know when you make it yours:
   everything the files held at the last tick is in the view. A file that
   cannot be read never catches up, so a program that waits for the reading
   to be over asks `LocalViews::HasNothingToDo()` when `LocalViews::ticked()`
-  is sent, and looks at `Streams()` for the reason.
+  is sent, and looks at `Streams()` for the reason. When it is true every
+  model holds all of its view, a filter set before that tick included, and a
+  page that reads the counts on every `heard()`, as `page.cpp` does, holds
+  the last ones.
+- **The tick** is a tenth of a second when there is nothing to do, and works
+  for eight milliseconds at a time while there is; `LocalViewsOptions`, given
+  to `LocalViews` when it is made, has both.
 - **A last line with no newline yet is not a row.** It becomes one when its
   newline is written.
 - **Lifetimes.** The session outlives the responder, the responder outlives
@@ -573,8 +598,13 @@ More of what a session and a view answer, all by row number:
 
 - `RecordOf(generation, row)` gives the first row and the number of rows of
   the record a row is in, on a session and on a view alike.
+- `RecordRows` is `first_row` and `row_count`; `RecordOf()` gives an empty
+  `std::optional` for a generation that is over or a row the view lacks.
 - `Row` carries what the model's roles do: `text`, `level`, `starts_record`,
-  `time_nanos`, `name`, `message_offset`, `stream`, `line`, `cut`, `error`.
+  `time_nanos` (a `std::optional`), `name`, `message_offset` (in bytes of
+  `text`), `stream`, `line`, `cut`, `error`.
+- `AddStream(name, source, options)` returns the stream's number, 0 for the
+  first. The name is yours to choose and comes back in `StreamState::name`.
 - Streams are merged a record at a time: the earlier time first, and of two
   with the same time the one whose stream was added first. A record that
   gave no time goes with the record before it in its stream. Once the files
@@ -597,11 +627,52 @@ and carrying them is yours, by whatever you already have. Questions may be
 lost, repeated or arrive out of order, either end may be restarted, and
 neither end trusts what comes off the wire.
 
-The loop at each end, from [examples/core/two_ends.cpp](examples/core/two_ends.cpp),
-where both ends are in one program and two queues stand for the wire:
+Both ends in one program, with two queues standing for the wire:
+[examples/core/two_ends.cpp](examples/core/two_ends.cpp), which builds with
+the `CMakeLists.txt` above and one more `add_executable`.
 
 <!-- from examples/core/two_ends.cpp -->
 ```cpp
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <iostream>
+#include <memory>
+#include <optional>
+
+#include <taildex/exchange.h>
+#include <taildex/file_source.h>
+#include <taildex/format.h>
+#include <taildex/mirror.h>
+#include <taildex/responder.h>
+#include <taildex/rows.h>
+#include <taildex/session.h>
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 2;
+
+    std::deque<taildex::Question> to_the_far_side;
+    std::deque<taildex::Answer> to_the_near_side;
+
+    // The far side: the stream, and a responder that keeps a view for each
+    // asker it hears from.
+    taildex::Session session;
+    taildex::StreamOptions options;
+    options.format = taildex::RcutilsFormat();
+    session.AddStream(argv[1], std::make_unique<taildex::FileSource>(argv[1]), options);
+    taildex::Responder responder(session);
+
+    // The near side: a mirror of one view. The number is its name at the far
+    // side; no two mirrors of one responder may have the same at one time.
+    taildex::ViewMirror mirror(1);
+    taildex::Filter filter;
+    filter.levels = taildex::LevelsFrom(taildex::Level::kWarn);
+    mirror.SetFilter(filter);
+
+    const std::size_t rows_on_screen = 5;
+    taildex::RowsHere screen;
+    bool is_all_here = false;
     while (!is_all_here) {
         // Near, on its tick: read what the screen shows. A mirror never
         // waits, so a row whose text it does not hold comes back empty, and
@@ -639,11 +710,18 @@ where both ends are in one program and two queues stand for the wire:
     }
 
     for (const std::optional<taildex::Row>& row : screen.rows) std::cout << row->text << '\n';
+    return 0;
+}
 ```
 
-In Qt the near side is a `ViewListModel` made with its own name instead of by
-`LocalViews`; it has the same `TakeQuestion()` and `Accept()`, and the page
-on top of it does not change.
+A mirror is a view for whoever looks: `SetFilter()`, `State()`, `Rows()`
+(which gives a `taildex::RowsHere`), `RecordOf()`, `CountsSoFar()` and
+`Streams()`, none of which waits.
+
+In Qt the near side is a `ViewListModel` you construct yourself,
+`taildex::qt::ViewListModel model(7);`, where the number is its name at the
+far side as a mirror's is. It has the same `TakeQuestion()` and `Accept()`,
+and the page on top of it does not change.
 
 ## Formats
 

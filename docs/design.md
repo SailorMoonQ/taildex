@@ -42,9 +42,10 @@ count records, over everything that was read and not only over what the
 filter left, so a level that is switched off still says how much it would put
 back.
 
-A continuation row takes the level, time and name of its record and is marked
-as not being its first line. Whether those cells are drawn again is the
-caller's choice.
+A continuation row takes the level of its record and is marked as not being
+its first line. The time and the name are on the record's first row, which
+the row's record leads to; whether those cells are drawn again under it is
+the caller's choice.
 
 ## Modules
 
