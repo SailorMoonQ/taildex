@@ -281,6 +281,24 @@ give the view a new generation and empty it. Generation numbers come from the
 session, which never repeats one, and the session says how far they have got
 so that a session replacing it can start higher.
 
+**A filter that lets through no more than the one before** is filled from
+what that one let through. A view keeps which rows it chose, and when its
+filter is changed to one that can only choose among those, with fewer
+levels, more streams left out, every word it had now a part of one of the
+new words, and the same matcher or one where there was none, the rows it
+had left out are left out again without being looked at, as far as it had
+looked. That is what typing a word is: each letter is a filter no wider
+than the last. It is still a new generation filled from the front, and the
+view is exactly the one a view made new with the filter would be: nothing
+of this shows but the time. Filters set one after the other before any is
+filled each keep what the ones before had found, so typing faster than the
+view fills loses nothing. What a filter before left is let go of once the
+view has looked as far as that filter had. It is not used after a filter
+that could not be applied, across a start over of the session, when a
+matcher was given or taken away since, or for another argument to the same
+matcher: whether one pattern matches less than another is not taildex's to
+know.
+
 **A filter is applied to a record as a whole.** Either every row of the
 record is in the view or none is. Three conditions must all hold:
 
@@ -798,6 +816,34 @@ them, kept for each stream with the place the words were last found from
 it: a stretch that ended where a run did was no stretch at all with runs of
 one line, each record's text was read on its own, and a word took 2.0 s.
 
+Setting a filter that lets through no more than the one before, the day of
+the flood, against a view made new with the same filter:
+
+| Filter before, and how much it let through | Filter set | Made new | From the one before |
+| --- | --- | --- | --- |
+| `ms 23`, one row in 550 | `ms 235` | 0.68 s | 0.01 s |
+| `ms 2`, one row in 54 | `ms 23` | 0.80 s | 0.41 s |
+| `step 22`, one row in five | `at step 22`, the same rows | 3.00 s | 1.77 s |
+| `ca`, one row in four | `cam`, the same rows | 1.35 s | 0.88 s |
+| `camera`, one row in four | `camera` and `cycle`, one row in 24 | 1.62 s | 1.00 s |
+| `camera`, one row in four | `camera` and `zzzz`, none | 0.55 s | 0.55 s |
+| errors, one row in 33 | the same | 0.40 s | 0.03 s |
+
+How much faster depends on how little the filter before let through. Over
+four streams whose records alternate it is the same or faster too, but for
+one case measured: `ca` after `c`, which had let half the rows through,
+0.84 s where a view made new takes 0.81 s, since every other row is asked
+about in what the filter before left and nothing is saved by it. Where that is little the rows are gone through by
+themselves and the rest of the log is not read at all. Where it is much,
+going through its records one by one would be slower than looking through
+the whole log a stretch at a time, which is several times faster a byte, so
+the stretches are still looked through and only the rows are saved: the
+view asks, of each run of rows the filter before let through, whether the
+run it left out after them is eight times as long. A log with colour in it
+is gone through a record at a time whatever is done, and gains the most:
+six hours of the steady log by `reading 5` after `reading`, 0.69 s made new
+and 0.15 s from the one before, and 0.04 s for the next letter.
+
 A level filter reads no text, only what the index says of each line. A word
 filter reads the log again each time the filter is changed, for each view,
 but most records lack the word and are never made into lines: the bytes of
@@ -849,7 +895,9 @@ record at a time and the matcher is still shown every line: there the
 text is one more thing looked for, and six hours of the steady log took
 0.65 s and take 0.72 s. What a filtered
 view holds is small beside the indexes: under a megabyte in every case above,
-and nothing to speak of when it lets everything through or nothing.
+twice that while it is filled from the filter before, whose choice of rows
+it keeps until it has looked as far, and nothing to speak of when it lets
+everything through or nothing.
 
 Looking at a view through a mirror, with both ends in one process, over a
 day of the flood:
@@ -1082,6 +1130,30 @@ sixty-three quiet ones took half as long again by a word. And looking up
 what the index says of a line, which is done for every line, had grown past
 what the compiler puts in place of a call: a tenth slower for one stream.
 It is a few lines now, with the fetching apart.
+
+Filling a view from what the filter before let through is held by the
+same property test, whose filters are now most often the one there is with
+a little changed: a letter more on a word, a word more, a level less, a
+stream left out, a matcher added, and what only looks like those, a letter
+less, another argument, a level more. The view must still be what a view
+made new would be. How much is looked at is held by counting calls of a
+fixed budget against a view made new. Twenty-one bugs planted: sixteen
+caught, four of those by tests added for them (a matcher kept and a word
+added; leaving out not paid for; only the latest filter before kept; bytes
+kept where the filter before let little through). One was not caught and
+looked as if it changed nothing, a view filled from a filter that could not
+be applied: a matcher nobody gave leaves everything out, and so does the
+same filter set again. A review found where it does not hold: after a
+matcher threw, the view leaves the later rows out without asking any
+matcher, and the same filter set again has to ask one. That is tested now.
+Two only make it slower. Two no test tells
+from the code as it is: what a view remembers of the record it is at is
+forgotten when rows are left out from before, and rows left out from
+before never come after a record that is still open. The property test was
+run for 1.2 million scripts by hand. The first measurement found what no
+test had: where the filter before let much through, giving up the stretch
+being looked through for each few rows and reading it again made the view
+twice as slow as one made new. A stretch that is kept is now gone on with.
 
 Text a record must hold is held by the view's property test, which has
 two more matchers: one whose maker says what the matcher looks for, and one

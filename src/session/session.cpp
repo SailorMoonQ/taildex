@@ -177,7 +177,10 @@ StreamId Session::Impl::AddStream(std::string name, std::unique_ptr<Source> sour
     return id;
 }
 
+std::uint64_t Session::Impl::MatcherChanges() const { return matcher_changes_; }
+
 void Session::Impl::AddMatcher(std::string name, MatcherMaker maker) {
+    ++matcher_changes_;
     if (maker == nullptr) {
         matchers_.erase(name);
         return;

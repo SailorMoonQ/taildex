@@ -466,7 +466,10 @@ What to know when you make it yours:
   come.
 - **After `SetFilter()`** the model is empty until the next tick and then
   holds what passes. The window is at the end of it when it follows the end,
-  and at its first row when it does not.
+  and at its first row when it does not. A filter that lets through no more
+  than the one before, as a word with one more letter typed does, is filled
+  from what that one let through and not from the whole log: over a day of
+  the flood, 0.01 s in place of 0.7 s once the word is rare.
 - **Counts and streams are as the model last heard them.** They are an empty
   `std::optional` until it has, reading them is what asks for them again,
   and `heard()` says when to read again. They are of every record that was

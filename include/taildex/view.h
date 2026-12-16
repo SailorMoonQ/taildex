@@ -83,6 +83,13 @@ class View {
     ViewState Advance(std::size_t budget);
 
     // Another filter: a new generation, filled again from the front.
+    //
+    // When the filter lets through nothing the one before did not (fewer
+    // levels, more streams left out, more words or longer ones, a matcher
+    // where there was none), the rows that one left out are not looked at
+    // again, as far as it had looked. So a word typed a letter at a time is
+    // each time filled from what the letter before left, which is soon
+    // little. The view is the one a view made new with the filter would be.
     void SetFilter(Filter filter);
 
     [[nodiscard]] ViewState State() const;

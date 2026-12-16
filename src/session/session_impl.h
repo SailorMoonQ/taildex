@@ -68,6 +68,9 @@ class Session::Impl {
         std::optional<FilterProblem> problem;
     };
     [[nodiscard]] MatcherFor MakeMatcher(const Filter& filter) const;
+    // How many times a matcher was given or taken away: while it has not
+    // changed, a name makes the matchers it made before.
+    [[nodiscard]] std::uint64_t MatcherChanges() const;
 
  private:
     struct Stream;
@@ -84,6 +87,7 @@ class Session::Impl {
     std::vector<std::unique_ptr<Stream>> streams_;
     // The makers of the caller's matchers, by name.
     std::map<std::string, MatcherMaker, std::less<>> matchers_;
+    std::uint64_t matcher_changes_ = 0;
     session::Timeline timeline_;
     std::uint64_t generation_ = 1;
     // The last generation given out, to the session's view or to a View.

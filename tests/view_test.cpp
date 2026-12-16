@@ -216,6 +216,41 @@ Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
     return filter;
 }
 
+// A filter made from `filter` as somebody at a filter field makes one: most
+// often one that lets through no more, a letter added to a word, a word
+// more, a level less, a stream left out, a matcher where there was none.
+// And now and then one that only looks like that: a letter taken away,
+// another argument, a level more.
+Filter ChangedALittle(std::mt19937_64& random, Filter filter, std::size_t stream_count) {
+    constexpr std::string_view kLetters[] = {"a", "t", "e", " ", "\xBD", "1", "A"};
+    const std::string_view letter = kLetters[random() % std::size(kLetters)];
+    const std::uint64_t what = random() % 12;
+
+    if (what < 3 && !filter.words.empty()) {
+        std::string& word = filter.words[random() % filter.words.size()];
+        word = random() % 2 == 0 ? word + std::string(letter) : std::string(letter) + word;
+    } else if (what < 5) {
+        filter.words.emplace_back(random() % 2 == 0 ? "alpha" : "t1");
+    } else if (what == 5) {
+        filter.levels[random() % filter.levels.size()] = false;
+    } else if (what == 6) {
+        filter.streams_left_out.push_back(static_cast<StreamId>(random() % stream_count));
+    } else if (what == 7 && filter.matcher.empty()) {
+        filter.matcher = random() % 2 == 0 ? "holds" : "lines";
+        filter.matcher_argument = random() % 2 == 0 ? "alpha" : "2";
+    } else if (what == 8 && !filter.words.empty() && !filter.words.front().empty()) {
+        filter.words.front().pop_back();
+    } else if (what == 9) {
+        filter.matcher_argument += "a";
+    } else if (what == 10) {
+        filter.levels[random() % filter.levels.size()] = true;
+    } else if (!filter.streams_left_out.empty()) {
+        filter.streams_left_out.pop_back();
+    }
+
+    return filter;
+}
+
 bool IsPrefix(const Rows& shorter, const Rows& longer) {
     return shorter.size() <= longer.size() && std::equal(shorter.begin(), shorter.end(), longer.begin());
 }
@@ -1108,8 +1143,11 @@ TEST_CASE("a view is what its filter lets through of the session, however both a
                 streams.sources[random() % stream_count]->Append(RandomLeveledText(random, random() % 4));
             } else if (what < 6) {
                 streams.session.Poll(random() % 80);
-            } else if (what == 6 && random() % 4 == 0) {
-                filter = RandomFilter(random, stream_count);
+            } else if (what == 6 && random() % 2 == 0) {
+                // Another filter altogether, or the one there is with a
+                // little changed, which is filled from what that one let
+                // through when it lets through no more.
+                filter = random() % 3 == 0 ? RandomFilter(random, stream_count) : ChangedALittle(random, filter, stream_count);
                 view.SetFilter(filter);
             } else if (what == 7 && random() % 8 == 0) {
                 // The session is made to look at once. Between a stream being
@@ -1195,6 +1233,324 @@ TEST_CASE("filling a view takes nothing from reading the streams") {
     CHECK(session_state.end_row == 3);
     CHECK(untouched.end_row == 1);
     CHECK(view.State().end_row == 2);
+}
+
+namespace {
+
+// How many calls of `budget` each it takes a view to have looked at all.
+int CallsToLookAtAll(View& view, std::size_t budget) {
+    int calls = 0;
+    while (!view.HasLookedAtAll() && calls < 10'000) {
+        view.Advance(budget);
+        ++calls;
+    }
+
+    return calls;
+}
+
+// Eight thousand records, four hundred thousand bytes, of which three hold
+// "wanted", one of those "wanted here"; and a last record that may grow.
+std::string MostlyNothing() {
+    std::string text;
+    for (int record = 0; record < 8'000; ++record) {
+        if (record == 4'000) {
+            text += "t1 E wanted here\n  with a line under it\n";
+        } else if (record % 3'000 == 500) {
+            text += "t1 I wanted\n";
+        } else {
+            text += "t1 I nothing here, in a line long enough to add up\n";
+        }
+    }
+
+    return text + "t2 I end\n";
+}
+
+}  // namespace
+
+TEST_CASE("a filter that lets through no more than the one before looks only at what that one let through") {
+    Streams streams;
+    streams.Add(MostlyNothing());
+    View view(streams.session, WithWords({"wanted"}));
+    View made_new(streams.session, WithWords({"wanted here"}));
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    REQUIRE(CallsToLookAtAll(view, 10'000) > 30);
+
+    view.SetFilter(WithWords({"wanted here"}));
+    const int calls_from_before = CallsToLookAtAll(view, 10'000);
+    const int calls_from_nothing = CallsToLookAtAll(made_new, 10'000);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 E wanted here", "0:  with a line under it"});
+    CHECK(RowsOf(view) == RowsOf(made_new));
+    CHECK(calls_from_before == 1);
+    CHECK(calls_from_nothing > 30);
+}
+
+TEST_CASE("each way a filter can let through no more is filled from the one before") {
+    Streams streams;
+    streams.Add(MostlyNothing());
+    streams.Add("t1 I wanted, in another stream\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    const Filter before = WithWords({"wanted"});
+
+    Filter fewer_levels = before;
+    fewer_levels.levels = taildex::LevelsFrom(Level::kError);
+    Filter fewer_streams = before;
+    fewer_streams.streams_left_out = {1};
+    Filter more_words = before;
+    more_words.words.emplace_back("under");
+    Filter longer_word = WithWords({"WANTED H"});
+    Filter with_a_matcher = before;
+    with_a_matcher.matcher = "has";
+    with_a_matcher.matcher_argument = "here";
+    const Filter same = before;
+
+    for (const Filter& filter : {fewer_levels, fewer_streams, more_words, longer_word, with_a_matcher, same}) {
+        View view(streams.session, before);
+        View made_new(streams.session, filter);
+        FillUp(streams.session, view);
+        FillUp(streams.session, made_new);
+
+        view.SetFilter(filter);
+
+        CHECK(CallsToLookAtAll(view, 10'000) == 1);
+        CHECK(RowsOf(view) == RowsOf(made_new));
+    }
+}
+
+TEST_CASE("a filter with the matcher the one before had, and more beside it, is filled from that one") {
+    Streams streams;
+    streams.Add(MostlyNothing());
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    const Filter before = WithMatcher("has", "wanted");
+    Filter with_a_word = before;
+    with_a_word.words = {"here"};
+    View view(streams.session, before);
+    View made_new(streams.session, with_a_word);
+    FillUp(streams.session, view);
+    FillUp(streams.session, made_new);
+
+    view.SetFilter(with_a_word);
+
+    CHECK(CallsToLookAtAll(view, 10'000) == 1);
+    CHECK(RowsOf(view) == RowsOf(made_new));
+}
+
+TEST_CASE("leaving out what a filter before left out is paid for, a little") {
+    // Every other record: thirty thousand runs of rows left out.
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 60'000; ++record) text += record % 2 == 0 ? "t1 I one\n" : "t1 E other\n";
+    streams.Add(text + "t2 I end\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View view(streams.session, OnlyLevels({Level::kInfo}));
+    FillUp(streams.session, view);
+
+    view.SetFilter(OnlyLevels({}));
+    const int calls = CallsToLookAtAll(view, 1'000);
+
+    // A row for each record that was let through, and one for each run that
+    // was not.
+    CHECK(RowsOf(view).empty());
+    CHECK(calls >= 55);
+}
+
+TEST_CASE("bytes looked through where a filter before let much through are not kept where it let little") {
+    // Much let through at first, so a megabyte is looked through at a time,
+    // and then one record in a thousand to the end.
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 2'000; ++record) text += "t1 I wanted, in a line long enough to add up\n";
+    for (int record = 0; record < 40'000; ++record) {
+        text += record % 1'000 == 0 ? "t1 I wanted, in a line long enough to add up\n" : "t1 I nothing, in a line long enough to add up\n";
+    }
+    streams.Add(text + "t2 I end\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View view(streams.session, WithWords({"wanted"}));
+    FillUp(streams.session, view);
+
+    // The other word is first found where little was let through, so what
+    // is looked through at the last of the much reaches past it and is not
+    // gone through to its end.
+    view.SetFilter(WithWords({"wanted", "nothing"}));
+    view.Advance(50'000);
+    view.Advance(50'000);
+    const std::size_t held_where_much = view.MemoryBytes();
+    view.Advance(500);
+    const std::size_t held_where_little = view.MemoryBytes();
+
+    REQUIRE(!view.HasLookedAtAll());
+    CHECK(held_where_much > 32 * 1024);
+    CHECK(held_where_little < 16 * 1024);
+
+    FillUp(streams.session, view);
+    CHECK(RowsOf(view).empty());
+}
+
+TEST_CASE("a filter that may let through more than the one before is filled from nothing") {
+    Streams streams;
+    streams.Add(MostlyNothing());
+    streams.Add("t1 I wanted, in another stream\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    Filter before = WithWords({"wanted", "here"});
+    before.levels = taildex::LevelsFrom(Level::kInfo);
+    before.streams_left_out = {1};
+    before.matcher = "has";
+    before.matcher_argument = "wanted here";
+
+    Filter more_levels = before;
+    more_levels.levels = Filter{}.levels;
+    Filter more_streams = before;
+    more_streams.streams_left_out.clear();
+    Filter fewer_words = before;
+    fewer_words.words.pop_back();
+    Filter shorter_word = before;
+    shorter_word.words = {"wante", "here"};
+    Filter another_word = before;
+    another_word.words = {"wanted", "hear"};
+    Filter another_argument = before;
+    another_argument.matcher_argument = "wanted";
+    Filter no_matcher = before;
+    no_matcher.matcher.clear();
+
+    for (const Filter& filter : {more_levels, more_streams, fewer_words, shorter_word, another_word, another_argument, no_matcher}) {
+        View view(streams.session, before);
+        View made_new(streams.session, filter);
+        FillUp(streams.session, view);
+        FillUp(streams.session, made_new);
+
+        View from_nothing(streams.session, filter);
+        const int calls_from_nothing = CallsToLookAtAll(from_nothing, 10'000);
+        INFO("words " << filter.words.size() << ", argument " << filter.matcher_argument << ", matcher " << filter.matcher
+                      << ", streams left out " << filter.streams_left_out.size() << ", level none " << filter.levels[0]);
+
+        view.SetFilter(filter);
+
+        CHECK(calls_from_nothing > 30);
+        CHECK(CallsToLookAtAll(view, 10'000) == calls_from_nothing);
+        CHECK(RowsOf(view) == RowsOf(made_new));
+    }
+}
+
+TEST_CASE("a filter is not filled from one whose matcher was made by a maker that has since been replaced") {
+    Streams streams;
+    streams.Add("t1 I alpha\nt1 I beta\nt1 I alpha beta\nt2 I end\n");
+    Filter filter = WithMatcher("has", "alpha");
+    View view(streams.session, filter);
+    FillUp(streams.session, view);
+    REQUIRE(RowsOf(view) == Rows{"0:t1 I alpha", "0:t1 I alpha beta"});
+
+    // The name now makes a matcher that passes everything.
+    streams.session.AddMatcher("has", [](std::string_view) { return taildex::testing::MakeNeedsMatcher(""); });
+    view.SetFilter(filter);
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I alpha", "0:t1 I beta", "0:t1 I alpha beta", "0:t2 I end"});
+}
+
+TEST_CASE("a filter set again after its matcher threw is filled from nothing, and its matcher asked of every record") {
+    Streams streams;
+    bool throws = true;
+    streams.session.AddMatcher("throws for a while", [&throws](std::string_view) {
+        return throws ? taildex::testing::MakeThrowingMatcher("beta") : taildex::testing::MakeNeedsMatcher("");
+    });
+    streams.Add("t1 I alpha\nt1 I beta\nt1 I gamma\nt2 I end\n");
+    const Filter filter = WithMatcher("throws for a while", "");
+    View view(streams.session, filter);
+
+    // It throws at the second record, and the view goes on to the end of
+    // the rows with nothing in it.
+    FillUp(streams.session, view);
+    REQUIRE(view.Problem().has_value());
+    REQUIRE(RowsOf(view).empty());
+
+    // Set again while it still throws: it is asked again, and fails again.
+    view.SetFilter(filter);
+    FillUp(streams.session, view);
+    CHECK(view.Problem().has_value());
+    CHECK(RowsOf(view).empty());
+
+    // And once it no longer does, with nobody having given another maker.
+    throws = false;
+    view.SetFilter(filter);
+    FillUp(streams.session, view);
+    CHECK(!view.Problem().has_value());
+    CHECK(RowsOf(view) == Rows{"0:t1 I alpha", "0:t1 I beta", "0:t1 I gamma", "0:t2 I end"});
+}
+
+TEST_CASE("a filter is not filled from one whose matcher nobody had given yet") {
+    Streams streams;
+    streams.Add("t1 I alpha\nt1 I beta\nt2 I end\n");
+    const Filter filter = WithMatcher("given later", "");
+    View view(streams.session, filter);
+    FillUp(streams.session, view);
+    REQUIRE(RowsOf(view).empty());
+    REQUIRE(view.Problem().has_value());
+
+    streams.session.AddMatcher("given later", [](std::string_view) { return taildex::testing::MakeNeedsMatcher(""); });
+    view.SetFilter(filter);
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I alpha", "0:t1 I beta", "0:t2 I end"});
+}
+
+TEST_CASE("filters set one after the other before any is filled are each filled from the ones before") {
+    Streams streams;
+    streams.Add(MostlyNothing());
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View view(streams.session, WithWords({"w"}));
+    View made_new(streams.session, WithWords({"wanted here"}));
+
+    // A letter at a time, each before the one before has looked far: the
+    // first as far as three quarters of the log, the next not at all, the
+    // one after that a little.
+    for (int calls = 0; calls < 30; ++calls) view.Advance(10'000);
+    view.SetFilter(WithWords({"wa"}));
+    view.SetFilter(WithWords({"wanted"}));
+    view.Advance(100);
+    view.SetFilter(WithWords({"wanted h"}));
+    view.Advance(100);
+    view.SetFilter(WithWords({"wanted here"}));
+    const int calls_from_before = CallsToLookAtAll(view, 10'000);
+    const int calls_from_nothing = CallsToLookAtAll(made_new, 10'000);
+
+    // What is left to look through is what none of them had looked at.
+    CHECK(RowsOf(view) == RowsOf(made_new));
+    CHECK(calls_from_before < calls_from_nothing / 2);
+    CHECK(calls_from_before > 1);
+}
+
+TEST_CASE("what a filter before left is not kept once the view has looked past it, nor when the session starts over") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 30'000; ++record) text += record % 2 == 0 ? "t1 I one\n" : "t1 E other\n";
+    streams.Add(text + "t2 I end\n");
+    View view(streams.session, OnlyLevels({Level::kInfo}));
+    FillUp(streams.session, view);
+    const std::size_t held_by_one = view.MemoryBytes();
+    REQUIRE(held_by_one > 10'000);
+
+    Filter narrower = OnlyLevels({Level::kInfo});
+    narrower.words = {"one"};
+    view.SetFilter(narrower);
+    const std::size_t held_with_the_one_before = view.MemoryBytes();
+    FillUp(streams.session, view);
+    const std::size_t held_at_the_end = view.MemoryBytes();
+
+    view.SetFilter(narrower);
+    streams.sources[0]->Replace("t1 I one\nt2 I end\n");
+    FillUp(streams.session, view);
+
+    CHECK(held_with_the_one_before > held_by_one * 3 / 4);
+    CHECK(held_at_the_end < held_by_one * 3 / 2);
+    CHECK(view.MemoryBytes() < 4'096);
+    CHECK(RowsOf(view) == Rows{"0:t1 I one"});
 }
 
 TEST_CASE("another filter is another generation, filled from the front") {

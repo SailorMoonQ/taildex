@@ -41,10 +41,45 @@ constexpr std::size_t kTextAtATimeBytes = 1024 * 1024;
 // Fewer rows than this are not worth a read of their own to leave out.
 constexpr std::uint64_t kFewestRowsLeftOutTogether = 2;
 
+// How many times faster records are left out a stretch at a time than gone
+// through one by one, about.
+constexpr std::uint64_t kTimesFasterByStretch = 8;
+
 // What text has where bytes were not UTF-8.
 constexpr std::string_view kReplacementCharacter = "\xEF\xBF\xBD";
 
 char LowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+
+std::string Lowered(std::string_view text);
+
+// Every record `filter` lets through, `before` lets through too, whatever
+// the records are: no level and no stream more, every word of `before` a
+// part of one of its own, and the same matcher or one where there was none.
+// What the matcher's name makes is the caller's to have kept the same.
+bool IsNoWiderThan(const Filter& filter, const Filter& before) {
+    for (std::size_t level = 0; level < filter.levels.size(); ++level) {
+        if (filter.levels[level] && !before.levels[level]) return false;
+    }
+
+    for (const StreamId left_out : before.streams_left_out) {
+        const bool still_left_out =
+            std::find(filter.streams_left_out.begin(), filter.streams_left_out.end(), left_out) != filter.streams_left_out.end();
+        if (!still_left_out) return false;
+    }
+
+    // A record that holds a word in one of its lines holds every part of
+    // the word in that line.
+    for (const std::string& word_before : before.words) {
+        const std::string wanted = Lowered(word_before);
+        const bool is_part_of_one = std::any_of(filter.words.begin(), filter.words.end(), [&wanted](const std::string& word) {
+            return Lowered(word).find(wanted) != std::string::npos;
+        });
+        if (!wanted.empty() && !is_part_of_one) return false;
+    }
+
+    const bool same_matcher = filter.matcher == before.matcher && filter.matcher_argument == before.matcher_argument;
+    return before.matcher.empty() || same_matcher;
+}
 
 std::string Lowered(std::string_view text) {
     std::string lowered(text);
@@ -106,6 +141,17 @@ class View::Impl {
     };
 
     void StartOver();
+    // Leaves out, at once, the rows from looked_at_ on that a filter before
+    // this one left out, when there are such. Otherwise says whether the
+    // rows here that it let through are few among ones it left out.
+    struct FromBefore {
+        std::optional<Looked> left_out;
+        bool few_let_through = false;
+    };
+    [[nodiscard]] FromBefore TakeFromBefore();
+    // Lets go of what a filter before left once the view has looked as far
+    // as that filter had.
+    void DropWhatIsLookedPast();
     // The matcher threw: the view empties and says so.
     void FailTheMatcher(std::string detail);
     [[nodiscard]] bool LetsThrough(StreamId stream, Level level) const;
@@ -137,10 +183,14 @@ class View::Impl {
     // Leaves out, together, records from looked_at_ on that lack one of the
     // filter's words, without making their lines into text. Nothing when
     // there is no such stretch to be had here.
+    // Whether a stretch may be read for the records at looked_at_, or only
+    // one that is kept already be gone on with.
+    enum class Stretches { kMayBeRead, kOnlyTheOneKept };
     [[nodiscard]] std::optional<Looked> LeaveOutWhatLacksAWord(
         const session::RunOfRows& run,
         std::uint64_t first_line,
-        std::size_t budget_left);
+        std::size_t budget_left,
+        Stretches stretches);
     void DropStretch(StreamId stream);
     // Reads the stretch of `stream` that begins at `first_line`. False when
     // there is none worth reading, or it has to be gone through a record at
@@ -193,6 +243,27 @@ class View::Impl {
         std::size_t farthest_word = 0;
     };
 
+    // What a filter before this one made of the session's rows, as far as it
+    // had looked, kept when this filter lets through nothing that one did
+    // not: the rows it left out are left out now without being looked at.
+    // That is what typing a word is, a letter at a time.
+    struct Before {
+        Before(session::Timeline rows_before, std::uint64_t end_row)
+            : rows(std::move(rows_before)), end(end_row), walk(rows), ahead(rows) {}
+
+        session::Timeline rows;
+        std::uint64_t end = 0;
+        session::Timeline::Walk walk;
+        // Asked about the run after the one `walk` is in.
+        session::Timeline::Walk ahead;
+    };
+    // The latest last, which is the one that left out the most. One is
+    // dropped when the view has looked as far as it had; the ones under it
+    // had looked further, or are dropped with it.
+    std::vector<std::unique_ptr<Before>> before_;
+    // What the session's count of matcher changes was when filter_ was set.
+    std::uint64_t matcher_changes_seen_ = 0;
+
     // Lines of one stream's index, kept while they are gone through in order.
     struct LinesKept {
         std::uint64_t first = 0;
@@ -228,6 +299,7 @@ ViewState View::Impl::Advance(std::size_t budget) {
             spent += looked.cost;
             if (looked.waits) break;
         }
+        DropWhatIsLookedPast();
     } catch (const std::exception& thrown) {
         FailTheMatcher(thrown.what());
     } catch (...) {
@@ -247,7 +319,24 @@ void View::Impl::FailTheMatcher(std::string detail) {
 }
 
 void View::Impl::SetFilter(Filter filter) {
+    // A filter that lets through nothing the one before did not is filled
+    // from what that one let through. Not after a filter that could not be
+    // applied: what a view left out after its matcher threw, no matcher
+    // left out, and the one made now is to be asked. Not across a start
+    // over of the session, whose rows those no longer are, and not when the
+    // name of the matcher may make another matcher now.
+    const bool same_makers = filter_.matcher.empty() || session_.MatcherChanges() == matcher_changes_seen_;
+    const bool is_no_wider = !problem_ && session_.State().generation == session_generation_ && same_makers &&
+                             IsNoWiderThan(filter, filter_);
+    std::vector<std::unique_ptr<Before>> before;
+    if (is_no_wider) {
+        before = std::move(before_);
+        // One that left nothing out has nothing to say.
+        if (rows_.LineCount(kLeftOut) > 0) before.push_back(std::make_unique<Before>(std::move(rows_), looked_at_));
+    }
+
     filter_ = std::move(filter);
+    matcher_changes_seen_ = session_.MatcherChanges();
 
     Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
     matcher_ = std::move(made.matcher);
@@ -270,6 +359,7 @@ void View::Impl::SetFilter(Filter filter) {
     });
 
     StartOver();
+    before_ = std::move(before);
 }
 
 ViewState View::Impl::State() const {
@@ -336,6 +426,9 @@ std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
 
 std::size_t View::Impl::MemoryBytes() const {
     std::size_t bytes = rows_.MemoryBytes() + session_runs_.MemoryBytes() + kept_.capacity() * sizeof(Kept);
+    for (const std::unique_ptr<Before>& before : before_) {
+        bytes += sizeof(Before) + before->rows.MemoryBytes() + before->walk.MemoryBytes() + before->ahead.MemoryBytes();
+    }
     for (const Kept& kept : kept_) {
         bytes += kept.lines.lines.capacity() * sizeof(index::LineSpan) + kept.stretch.bytes.capacity();
     }
@@ -349,6 +442,7 @@ void View::Impl::StartOver() {
     last_passed_and_open_ = false;
     undecided_ = Undecided{};
     kept_ = std::vector<Kept>();
+    before_.clear();
 
     generation_ = session_.TakeGeneration();
     session_generation_ = session_.State().generation;
@@ -537,13 +631,21 @@ bool View::Impl::ReadStretch(StreamId stream, std::uint64_t first_line, std::siz
 std::optional<View::Impl::Looked> View::Impl::LeaveOutWhatLacksAWord(
     const session::RunOfRows& run,
     std::uint64_t first_line,
-    std::size_t budget_left) {
+    std::size_t budget_left,
+    Stretches stretches) {
     const StreamId stream = run.first.stream;
     const bool is_in_the_stretch = [&] {
         const Stretch& stretch = KeptOf(stream).stretch;
         return first_line >= stretch.first_line && first_line < stretch.end_line;
     }();
-    if (!is_in_the_stretch && !ReadStretch(stream, first_line, budget_left)) return std::nullopt;
+    if (!is_in_the_stretch) {
+        // One that the view has gone past is not kept for nothing.
+        if (stretches == Stretches::kOnlyTheOneKept) {
+            if (!KeptOf(stream).stretch.bytes.empty()) DropStretch(stream);
+            return std::nullopt;
+        }
+        if (!ReadStretch(stream, first_line, budget_left)) return std::nullopt;
+    }
 
     // A record that holds every word holds the one that is first found
     // farthest on. Every record that ends before that place lacks it. The
@@ -598,7 +700,54 @@ std::optional<View::Impl::Looked> View::Impl::LeaveOutWhatLacksAWord(
     return looked;
 }
 
+void View::Impl::DropWhatIsLookedPast() {
+    // A record that waits for more of itself was looked at too. The filter
+    // before had let it through, or the view would not be waiting for it.
+    const bool waits = undecided_.rows_read > 0 && undecided_.first_row == looked_at_;
+    const std::uint64_t looked_past = looked_at_ + (waits ? undecided_.rows_read : 0);
+    while (!before_.empty() && before_.back()->end <= looked_past) before_.pop_back();
+}
+
+View::Impl::FromBefore View::Impl::TakeFromBefore() {
+    DropWhatIsLookedPast();
+
+    FromBefore from_before;
+    if (before_.empty()) return from_before;
+
+    Before& before = *before_.back();
+    const session::RunOfRows run = before.walk.RunAt(looked_at_);
+    const std::uint64_t run_end = run.first_row + run.row_count;
+    const std::uint64_t row_count = run_end - looked_at_;
+
+    // What a filter left out it left out a record at a time, so these rows
+    // end where a record does.
+    if (run.first.stream == kLeftOut) {
+        rows_.Append(kLeftOut, row_count);
+        looked_at_ += row_count;
+        last_passed_and_open_ = false;
+        undecided_ = Undecided{};
+
+        from_before.left_out = Looked{};
+        from_before.left_out->cost = 1;
+        return from_before;
+    }
+
+    // Looking through a stretch for a word is several times faster than
+    // going through its records, and looks through all of them. So the rows
+    // let through here are gone through by themselves only when the rows
+    // left out after them are several times as many.
+    const std::uint64_t left_out_after = run_end < before.end ? before.ahead.RunAt(run_end).row_count : 0;
+    from_before.few_let_through = left_out_after / kTimesFasterByStretch >= row_count;
+    return from_before;
+}
+
 View::Impl::Looked View::Impl::LookAtNext(std::size_t budget_left) {
+    // Asked only when there is a filter before to ask: this is gone through
+    // for every record.
+    FromBefore from_before;
+    if (!before_.empty()) from_before = TakeFromBefore();
+    if (from_before.left_out) return *from_before.left_out;
+
     const session::Timeline& session_rows = session_.Rows();
     const session::RunOfRows run = session_runs_.RunAt(looked_at_);
     const StreamId stream = run.first.stream;
@@ -613,7 +762,12 @@ View::Impl::Looked View::Impl::LookAtNext(std::size_t budget_left) {
     const bool may_be_left_out_together =
         can_leave_out_together_ && !goes_on_here && first_line >= KeptOf(stream).one_by_one_before;
     if (may_be_left_out_together) {
-        if (const std::optional<Looked> left_out = LeaveOutWhatLacksAWord(run, first_line, budget_left)) return *left_out;
+        // Where a filter before let few rows through, those are gone
+        // through by themselves: a stretch would be read for each.
+        const Stretches stretches = from_before.few_let_through ? Stretches::kOnlyTheOneKept : Stretches::kMayBeRead;
+        if (const std::optional<Looked> left_out = LeaveOutWhatLacksAWord(run, first_line, budget_left, stretches)) {
+            return *left_out;
+        }
     }
 
     // The record's lines, or what is left of them: up to the next line that
