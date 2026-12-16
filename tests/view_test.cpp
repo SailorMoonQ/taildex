@@ -869,6 +869,115 @@ TEST_CASE("a view that has looked at everything does not keep the bytes it looke
     CHECK(view.MemoryBytes() < 64 * 1024);
 }
 
+// Two streams written to in turn, a record of each at a time, so that their
+// rows alternate; `record_of(stream, n)` is the n-th record of a stream.
+template <typename RecordOf>
+void WriteInTurn(Streams& streams, int records_each, const RecordOf& record_of) {
+    streams.Add("");
+    streams.Add("");
+    for (int record = 0; record < records_each; ++record) {
+        for (StreamId stream = 0; stream < 2; ++stream) {
+            streams.sources[stream]->Append(record_of(stream, record));
+            while (!streams.session.Poll(kNoBudget).caught_up) {
+            }
+        }
+    }
+}
+
+TEST_CASE("records of streams that alternate are left out a stretch of each stream at a time") {
+    Streams streams;
+    WriteInTurn(streams, 2'000, [](StreamId stream, int record) -> std::string {
+        if (stream == 1 && record % 600 == 7) return "t1 I the WANTED one\n  under it\n";
+        if (stream == 0 && record == 1'000) return "t1 I nothing here\n  but wanted under it\n";
+
+        return "t1 I nothing here\n  and nothing under it\n";
+    });
+    View everything(streams.session, Filter{});
+    View view(streams.session, WithWords({"wanted"}));
+
+    FillUp(streams.session, everything);
+    FillUp(streams.session, view);
+
+    const Rows all = RowsOf(everything);
+    REQUIRE(all.size() == 8'000);
+    CHECK(all[1] == "0:  and nothing under it");
+    CHECK(all[2] == "1:t1 I nothing here");
+    CHECK(all[4] == "0:t1 I nothing here");
+    const Rows expected = {
+        "1:t1 I the WANTED one", "1:  under it",
+        "1:t1 I the WANTED one", "1:  under it",
+        "0:t1 I nothing here",   "0:  but wanted under it",
+        "1:t1 I the WANTED one", "1:  under it",
+        "1:t1 I the WANTED one", "1:  under it",
+    };
+    CHECK(RowsOf(view) == expected);
+}
+
+TEST_CASE("of streams that alternate, the one with escape sequences in it is gone through a record at a time") {
+    Streams streams;
+    WriteInTurn(streams, 300, [](StreamId stream, int record) -> std::string {
+        if (stream == 0) return record % 100 == 3 ? "t1 I wan\x1b[1mted\x1b[0m here\n" : "t1 I \x1b[2mnothing\x1b[0m here\n";
+
+        return record == 150 ? "t1 I wanted too\n" : "t1 I nothing here\n";
+    });
+    View view(streams.session, WithWords({"wanted"}));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I wanted here", "0:t1 I wanted here", "1:t1 I wanted too", "0:t1 I wanted here"});
+}
+
+TEST_CASE("bytes of streams that alternate are paid for once, and what a call may read of each is the most kept of it") {
+    Streams streams;
+    WriteInTurn(streams, 8'000, [](StreamId, int) -> std::string {
+        return "t1 I nothing here, in a line long enough to add up\n";
+    });
+    View view(streams.session, WithWords({"wanted"}));
+
+    // Eight hundred thousand bytes, a hundred thousand at a time.
+    int calls = 0;
+    std::size_t most_held = 0;
+    while (!view.HasLookedAtAll() && calls < 100) {
+        view.Advance(100'000);
+        most_held = std::max(most_held, view.MemoryBytes());
+        ++calls;
+    }
+
+    CHECK(calls >= 8);
+    CHECK(calls <= 11);
+    CHECK(most_held < 2 * 100'000 + 64 * 1024);
+    CHECK(view.MemoryBytes() < 64 * 1024);
+}
+
+TEST_CASE("a view of several streams keeps a share of a megabyte of each between calls, not one of each") {
+    // A little of each stream at one time and megabytes at the next: what is
+    // read of a stream runs from the one into the other, and is kept while
+    // the view is in the other streams.
+    Streams streams;
+    const auto at_time = [](char time, int records) {
+        std::string text;
+        for (int record = 0; record < records; ++record) {
+            text += std::string("t") + time + " I nothing here, in a line long enough to add up\n";
+        }
+        return text;
+    };
+    for (int stream = 0; stream < 4; ++stream) streams.Add(at_time('1', 1'000) + at_time('2', 50'000) + "t3 I end\n");
+    View view(streams.session, WithWords({"wanted"}));
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+
+    std::size_t most_held = 0;
+    while (!view.HasLookedAtAll()) {
+        view.Advance(3'000'000);
+        most_held = std::max(most_held, view.MemoryBytes());
+    }
+
+    // A megabyte, a half, a third and a quarter at the most, and not four.
+    CHECK(RowsOf(view).empty());
+    CHECK(most_held > 1024 * 1024);
+    CHECK(most_held < 2300 * 1024);
+}
+
 TEST_CASE("a view is what its filter lets through of the session, however both are driven") {
     std::mt19937_64 random(91);
 

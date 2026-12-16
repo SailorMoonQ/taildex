@@ -117,6 +117,8 @@ class View::Impl {
 
     // What the index says of line `line` of `stream`.
     [[nodiscard]] index::LineSpan LineAt(StreamId stream, std::uint64_t line);
+    // Keeps the lines of `stream` from `line` on, and gives the first.
+    [[nodiscard]] index::LineSpan FetchLinesFrom(StreamId stream, std::uint64_t line);
     // Every word is found and the matcher has passed: no more text is needed.
     [[nodiscard]] static bool IsSettled(const TextSeen& seen);
     // `seen` with one more line of the record, its clean text, taken in.
@@ -139,11 +141,11 @@ class View::Impl {
         const session::RunOfRows& run,
         std::uint64_t first_line,
         std::size_t budget_left);
-    void DropStretch();
-    // Reads the stretch that begins at `first_line` into stretch_. False
-    // when there is none worth reading, or it has to be gone through a
-    // record at a time.
-    [[nodiscard]] bool ReadStretch(const session::RunOfRows& run, std::uint64_t first_line, std::size_t budget_left);
+    void DropStretch(StreamId stream);
+    // Reads the stretch of `stream` that begins at `first_line`. False when
+    // there is none worth reading, or it has to be gone through a record at
+    // a time.
+    [[nodiscard]] bool ReadStretch(StreamId stream, std::uint64_t first_line, std::size_t budget_left);
 
     Session::Impl& session_;
     // Where in the session's rows the view has got to: it goes through them
@@ -172,31 +174,43 @@ class View::Impl {
     Undecided undecided_;
 
     // Whole records of one stream, one after the other, as bytes: where the
-    // filter's words are looked for before any line is made into text. Kept
-    // while the view goes through it.
+    // filter's words are looked for before any line is made into text. They
+    // are the stream's lines as its file has them, whatever rows of other
+    // streams lie between them in the session: streams whose records
+    // alternate are each looked through a stretch at a time all the same.
     struct Stretch {
-        StreamId stream = 0;
         std::uint64_t first_line = 0;
         std::uint64_t end_line = 0;
         std::uint64_t first_offset = 0;
         std::string bytes;
         // What reading it cost, until a call has paid for it.
         std::size_t unpaid_bytes = 0;
+        // Where the word first found farthest on was found, the last time
+        // the words were looked for; npos when one was not found at all. No
+        // record that ends before that place holds every word.
+        bool has_been_looked_through = false;
+        std::size_t farthest_word = 0;
     };
-    Stretch stretch_;
-    // Rows before this one are gone through a record at a time: a stretch
-    // that ends here has an escape sequence in it.
-    std::uint64_t one_by_one_before_ = 0;
 
     // Lines of one stream's index, kept while they are gone through in order.
-    // For each stream its own: streams whose records alternate are gone
-    // through a record of each in turn, and one stream's lines kept in place
-    // of another's each time would be fetched again for every record.
     struct LinesKept {
         std::uint64_t first = 0;
         std::vector<index::LineSpan> lines;
     };
-    std::vector<LinesKept> lines_;
+
+    // What is kept of a stream while the view goes through its lines. For
+    // each stream its own: streams whose records alternate are gone through
+    // a record of each in turn, and what is kept of one in place of
+    // another's would be fetched again for every record.
+    struct Kept {
+        LinesKept lines;
+        Stretch stretch;
+        // Lines before this one are gone through a record at a time: a
+        // stretch that ends here has an escape sequence in it.
+        std::uint64_t one_by_one_before = 0;
+    };
+    [[nodiscard]] Kept& KeptOf(StreamId stream);
+    std::vector<Kept> kept_;
 };
 
 View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session), session_runs_(session.Rows()) { SetFilter(std::move(filter)); }
@@ -315,9 +329,10 @@ std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::ui
 std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
 
 std::size_t View::Impl::MemoryBytes() const {
-    std::size_t bytes = rows_.MemoryBytes() + session_runs_.MemoryBytes() + stretch_.bytes.capacity() +
-                        lines_.capacity() * sizeof(LinesKept);
-    for (const LinesKept& kept : lines_) bytes += kept.lines.capacity() * sizeof(index::LineSpan);
+    std::size_t bytes = rows_.MemoryBytes() + session_runs_.MemoryBytes() + kept_.capacity() * sizeof(Kept);
+    for (const Kept& kept : kept_) {
+        bytes += kept.lines.lines.capacity() * sizeof(index::LineSpan) + kept.stretch.bytes.capacity();
+    }
 
     return bytes;
 }
@@ -327,9 +342,7 @@ void View::Impl::StartOver() {
     looked_at_ = 0;
     last_passed_and_open_ = false;
     undecided_ = Undecided{};
-    one_by_one_before_ = 0;
-    DropStretch();
-    lines_.clear();
+    kept_ = std::vector<Kept>();
 
     generation_ = session_.TakeGeneration();
     session_generation_ = session_.State().generation;
@@ -346,17 +359,28 @@ bool View::Impl::LetsThrough(StreamId stream, Level level) const {
 
 index::LineSpan View::Impl::LineAt(StreamId stream, std::uint64_t line) {
     // Lines are gone through in order, so the ones just after the last one
-    // asked for are kept. What an index says of a line never changes.
-    if (stream >= lines_.size()) lines_.resize(std::size_t{stream} + 1);
-
-    LinesKept& kept = lines_[stream];
-    const bool is_kept = line >= kept.first && line - kept.first < kept.lines.size();
-    if (!is_kept) {
-        kept.lines = session_.IndexOf(stream).Lines(line, kLinesAtATime);
-        kept.first = line;
+    // asked for are kept. What an index says of a line never changes. A
+    // line before the first one kept is, counted from it, past them all.
+    if (stream < kept_.size()) {
+        const LinesKept& kept = kept_[stream].lines;
+        const std::uint64_t index = line - kept.first;
+        if (index < kept.lines.size()) return kept.lines[static_cast<std::size_t>(index)];
     }
 
-    return kept.lines[static_cast<std::size_t>(line - kept.first)];
+    return FetchLinesFrom(stream, line);
+}
+
+index::LineSpan View::Impl::FetchLinesFrom(StreamId stream, std::uint64_t line) {
+    LinesKept& kept = KeptOf(stream).lines;
+    kept.lines = session_.IndexOf(stream).Lines(line, kLinesAtATime);
+    kept.first = line;
+    return kept.lines.front();
+}
+
+View::Impl::Kept& View::Impl::KeptOf(StreamId stream) {
+    if (stream >= kept_.size()) kept_.resize(std::size_t{stream} + 1);
+
+    return kept_[stream];
 }
 
 bool View::Impl::IsSettled(const TextSeen& seen) { return seen.matcher_passed && seen.words_missing == 0; }
@@ -437,25 +461,30 @@ View::Impl::TextRead View::Impl::ReadText(
     return read;
 }
 
-void View::Impl::DropStretch() {
+void View::Impl::DropStretch(StreamId stream) {
     // Swapped away, and not assigned over: a string that is assigned an
-    // empty one keeps the megabyte it had room for.
+    // empty one keeps the room it had.
     Stretch dropped;
-    std::swap(stretch_, dropped);
+    std::swap(KeptOf(stream).stretch, dropped);
 }
 
-bool View::Impl::ReadStretch(const session::RunOfRows& run, std::uint64_t first_line, std::size_t budget_left) {
-    const StreamId stream = run.first.stream;
-    const std::uint64_t run_end_line = run.first.line + run.row_count;
+bool View::Impl::ReadStretch(StreamId stream, std::uint64_t first_line, std::size_t budget_left) {
     const index::LineSpan first = LineAt(stream, first_line);
-    DropStretch();
+    DropStretch(stream);
 
-    // Lines of this run from here on, as many as the budget and one read
-    // take.
-    const std::uint64_t most_bytes = std::min<std::uint64_t>(budget_left, kTextAtATimeBytes);
+    // The stream's lines from here on that are rows of the session, as many
+    // as the budget and one read take; a share of that when other streams
+    // have a stretch kept, so that streams whose records alternate do not
+    // each keep a megabyte. Streams that have none take nothing from it: a
+    // log beside many quiet ones is read as it is alone.
+    const std::uint64_t placed_end_line = session_.Rows().LineCount(stream);
+    const std::size_t streams_with_one = 1 + static_cast<std::size_t>(std::count_if(kept_.begin(), kept_.end(), [](const Kept& kept) {
+        return !kept.stretch.bytes.empty();
+    }));
+    const std::uint64_t most_bytes = std::min<std::uint64_t>(budget_left, kTextAtATimeBytes / streams_with_one);
     std::uint64_t end_line = first_line;
     std::uint64_t bytes_end = first.offset;
-    while (end_line < run_end_line) {
+    while (end_line < placed_end_line) {
         const index::LineSpan span = LineAt(stream, end_line);
         if (span.offset + span.length - first.offset > most_bytes) break;
 
@@ -463,12 +492,10 @@ bool View::Impl::ReadStretch(const session::RunOfRows& run, std::uint64_t first_
         ++end_line;
     }
 
-    // It ends where a record ends, so that every record in it is whole: at
-    // the end of the run, or before the last line in it that begins one.
-    // The record at the end of the session's rows may still grow, and is
-    // never in it.
-    const bool run_ends_the_rows = run.first_row + run.row_count == session_.Rows().RowCount();
-    const bool ends_on_a_record = end_line == run_end_line ? !run_ends_the_rows : LineAt(stream, end_line).starts_record;
+    // It ends before a line that begins a record, so that every record in
+    // it is whole. The last record of the stream that has rows may still
+    // grow, and is never in it.
+    const bool ends_on_a_record = end_line < placed_end_line && LineAt(stream, end_line).starts_record;
     if (!ends_on_a_record) {
         while (end_line > first_line && !LineAt(stream, end_line - 1).starts_record) --end_line;
         if (end_line > first_line) --end_line;
@@ -487,17 +514,17 @@ bool View::Impl::ReadStretch(const session::RunOfRows& run, std::uint64_t first_
     // the text of their lines holds, except where an escape sequence that
     // text has lost stood in the middle of a word. So a stretch with an
     // escape in it is gone through a record at a time.
+    Kept& kept = KeptOf(stream);
     if (read.bytes.find(text::kEscape) != std::string::npos) {
-        one_by_one_before_ = looked_at_ + (end_line - first_line);
+        kept.one_by_one_before = end_line;
         return false;
     }
 
-    stretch_.stream = stream;
-    stretch_.first_line = first_line;
-    stretch_.end_line = end_line;
-    stretch_.first_offset = first.offset;
-    stretch_.bytes = std::move(read.bytes);
-    stretch_.unpaid_bytes = byte_count;
+    kept.stretch.first_line = first_line;
+    kept.stretch.end_line = end_line;
+    kept.stretch.first_offset = first.offset;
+    kept.stretch.bytes = std::move(read.bytes);
+    kept.stretch.unpaid_bytes = byte_count;
     return true;
 }
 
@@ -506,31 +533,48 @@ std::optional<View::Impl::Looked> View::Impl::LeaveOutWhatLacksAWord(
     std::uint64_t first_line,
     std::size_t budget_left) {
     const StreamId stream = run.first.stream;
-    const bool is_in_the_stretch =
-        stretch_.stream == stream && first_line >= stretch_.first_line && first_line < stretch_.end_line;
-    if (!is_in_the_stretch && !ReadStretch(run, first_line, budget_left)) return std::nullopt;
+    const bool is_in_the_stretch = [&] {
+        const Stretch& stretch = KeptOf(stream).stretch;
+        return first_line >= stretch.first_line && first_line < stretch.end_line;
+    }();
+    if (!is_in_the_stretch && !ReadStretch(stream, first_line, budget_left)) return std::nullopt;
 
     // A record that holds every word holds the one that is first found
-    // farthest on. Every record that ends before that place lacks it.
-    const std::size_t from = static_cast<std::size_t>(LineAt(stream, first_line).offset - stretch_.first_offset);
-    std::size_t farthest = from;
-    for (const std::string& word : words_) {
-        farthest = std::max(farthest, text::FindIgnoringAsciiCase(stretch_.bytes, word, from));
-        if (farthest == std::string::npos) break;
+    // farthest on. Every record that ends before that place lacks it. The
+    // place found from an earlier line holds for this one, which is further
+    // on, while it is not behind: no nearer one was passed over.
+    const std::size_t from = static_cast<std::size_t>(LineAt(stream, first_line).offset - KeptOf(stream).stretch.first_offset);
+    Stretch& stretch = KeptOf(stream).stretch;
+    const bool is_still_ahead = stretch.has_been_looked_through &&
+                                (stretch.farthest_word == std::string::npos || from <= stretch.farthest_word);
+    if (!is_still_ahead) {
+        std::size_t farthest = from;
+        for (const std::string& word : words_) {
+            farthest = std::max(farthest, text::FindIgnoringAsciiCase(stretch.bytes, word, from));
+            if (farthest == std::string::npos) break;
+        }
+
+        stretch.has_been_looked_through = true;
+        stretch.farthest_word = farthest;
     }
 
-    // The records left out: all that are left of the stretch, or the ones
-    // before the record the place is in.
-    std::uint64_t end_line = stretch_.end_line;
-    if (farthest != std::string::npos) {
-        const std::uint64_t place = stretch_.first_offset + farthest;
+    // The records left out are of this run, which is where the view is: all
+    // of its lines that the stretch holds, or the ones before the record
+    // the place is in.
+    const std::uint64_t run_end_line = run.first.line + run.row_count;
+    const std::uint64_t most_end_line = std::min(run_end_line, stretch.end_line);
+    std::uint64_t end_line = most_end_line;
+    if (stretch.farthest_word != std::string::npos) {
+        const std::uint64_t place = stretch.first_offset + stretch.farthest_word;
         end_line = first_line;
-        while (end_line < stretch_.end_line) {
+        while (end_line < most_end_line) {
             const index::LineSpan span = LineAt(stream, end_line);
             if (span.offset + span.length >= place) break;
 
             ++end_line;
         }
+
+        // The lines before the place that are of its record stay with it.
         while (end_line > first_line && !LineAt(stream, end_line).starts_record) --end_line;
     }
     const std::uint64_t row_count = end_line - first_line;
@@ -542,9 +586,9 @@ std::optional<View::Impl::Looked> View::Impl::LeaveOutWhatLacksAWord(
     undecided_ = Undecided{};
 
     Looked looked;
-    looked.cost = static_cast<std::size_t>(row_count) + stretch_.unpaid_bytes;
-    stretch_.unpaid_bytes = 0;
-    if (end_line == stretch_.end_line) DropStretch();
+    looked.cost = static_cast<std::size_t>(row_count) + stretch.unpaid_bytes;
+    stretch.unpaid_bytes = 0;
+    if (end_line == stretch.end_line) DropStretch(stream);
     return looked;
 }
 
@@ -560,7 +604,8 @@ View::Impl::Looked View::Impl::LookAtNext(std::size_t budget_left) {
     // out a stretch at a time. Not from the rest of a record that passed,
     // though: those lines go where their record went, whatever they hold.
     const bool goes_on_here = last_passed_and_open_ && !first.starts_record && looked_at_ > run.first_row;
-    const bool may_be_left_out_together = can_leave_out_together_ && !goes_on_here && looked_at_ >= one_by_one_before_;
+    const bool may_be_left_out_together =
+        can_leave_out_together_ && !goes_on_here && first_line >= KeptOf(stream).one_by_one_before;
     if (may_be_left_out_together) {
         if (const std::optional<Looked> left_out = LeaveOutWhatLacksAWord(run, first_line, budget_left)) return *left_out;
     }

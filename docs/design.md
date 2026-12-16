@@ -760,18 +760,28 @@ were measured, six hours of the steady log each, 1.3 million rows a stream:
 | --- | --- | --- |
 | One stream | 0.03 s | 0.05 to 0.2 s |
 | The same stream with a colour on every line | 0.03 s | 0.7 s |
-| Four such streams, their records alternating line by line | 0.1 s | 2.0 s |
+| Four such streams, their records alternating line by line | 0.1 s | 0.2 to 0.8 s |
 
 A log with colour in it is gone through a record at a time, as every log
-was before. With streams whose records alternate, every row is a run of its
-own in the session's timeline, and a view goes from one run to the next as
-it goes through the rows (`Timeline::Walk`). Looking up the run of each row
-from nothing, which is what it did at first, was half a microsecond a row
-and 2.8 s by level. The lines of each stream's index are kept for each
-stream; with one stream's kept at a time they were fetched again, a thousand
-of them, for every record, and the four streams took 49 s. What is left by a
-word is the reading: a run of one line is too short to be looked through as
-a stretch, so each record's text is read on its own.
+was before.
+
+Four streams whose records alternate have four times the rows of one, and
+take four times as long by level and by a word that one record in four
+has. By a word no record has they take eight times as long: what is left
+out at a time is within the run the view is in, so with runs of one line
+the view still comes by once for every row, where in one stream it comes by
+once for a megabyte. That took three things, each found by measuring. The
+lines of each stream's index are kept for each stream: with one stream's
+kept at a time they were fetched again, a thousand of them, for every
+record, and the four streams took 49 s by a word. A view goes from one run
+of the session's timeline to the next as it goes through the rows
+(`Timeline::Walk`): every row is a run of its own there, and looking up the
+run of each row from nothing was half a microsecond a row, 2.8 s by level.
+And the bytes looked through for a word are a stretch of one stream's
+lines as its file has them, whatever rows of other streams lie between
+them, kept for each stream with the place the words were last found from
+it: a stretch that ended where a run did was no stretch at all with runs of
+one line, each record's text was read on its own, and a word took 2.0 s.
 
 A level filter reads no text, only what the index says of each line. A word
 filter reads the log again each time the filter is changed, for each view,
@@ -786,7 +796,12 @@ UTF-8. A stretch with an escape in it, and a filter with such a word, are
 gone through a record at a time as before, at 250 MiB a second; before this
 every filter by a word was, and the flood took 3.7 s. While a view is being
 filled it may hold the megabyte it is looking through from one call to the
-next; it holds none once it has looked at everything. With the file dropped
+next. With streams whose records alternate each has a stretch kept, and a
+stretch is read no longer than the megabyte divided by how many streams
+have one: four streams keep two megabytes between them at the most, and
+sixty-four under five. Streams the view is not in the middle of take
+nothing from it, so a log beside sixty-three quiet ones is filtered as fast
+as alone. A view holds none of it once it has looked at everything. With the file dropped
 from the page cache first the flood took 1.0 s instead of 0.7 (NVMe; a
 slower disk will show).
 
@@ -1009,6 +1024,26 @@ record that passed left out with what follows), two in code that changed
 nothing, which was removed, and one that only made it slower. A test also
 found that the megabyte looked through was kept by a view that had done
 with it: a string assigned an empty one keeps its room.
+
+Going from run to run, and a stretch for each stream, are held by a
+property test of the walk against the order kept a row at a time, with the
+timeline growing and cleared between questions, and by views of streams
+written to in turn. Thirty-one bugs planted in the two: twenty caught as
+the tests stood, one gap now tested (every stream keeping a megabyte),
+three conditions that changed nothing, which were removed or made simpler,
+and six that made it slower and no different, which no test sees. One more
+no test tells from the code as it is: a stretch that takes lines the index
+has and the session has not yet made rows of, which would go wrong only if
+a session held back a part of a record, and no test makes one do that.
+
+What only makes it slower is held by measuring, each time, every shape
+there is a number for above against the build before, the best of five
+runs. That found two things here that no test did. The stretch was at first
+a share of the megabyte for every stream of the session, and a log beside
+sixty-three quiet ones took half as long again by a word. And looking up
+what the index says of a line, which is done for every line, had grown past
+what the compiler puts in place of a call: a tenth slower for one stream.
+It is a few lines now, with the fetching apart.
 
 Two things the benchmark's own words did not show, and a review did. Looking
 for a word cost the rest of the megabyte each time when the word's first

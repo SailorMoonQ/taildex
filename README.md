@@ -980,10 +980,7 @@ What to know:
 - What a session holds grows with the number of lines it has read, 2.2 bytes
   a line, and is given back when the session is destroyed: make one when
   somebody starts to look and drop it when they stop.
-- A view merges tens of streams well, not hundreds. Filtering by a word
-  streams whose records alternate line by line is slower than filtering
-  one: about a second for every 2.5 million rows, where one stream takes a
-  tenth of that. By level it makes no difference.
+- A view merges tens of streams well, not hundreds.
 - Compressed files, a persistent index and collapsing repeated lines are not
   there.
 
