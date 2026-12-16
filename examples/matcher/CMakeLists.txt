@@ -19,3 +19,12 @@ add_executable(regex_filter
 target_link_libraries(regex_filter PRIVATE
     taildex::taildex
     PkgConfig::RE2)
+
+# Holds what regex_matcher.h says of RE2 against the RE2 that was found: run
+# it once after building against another version.
+add_executable(required_text_check
+    required_text_check.cpp
+    regex_matcher.h)
+target_link_libraries(required_text_check PRIVATE
+    taildex::taildex
+    PkgConfig::RE2)

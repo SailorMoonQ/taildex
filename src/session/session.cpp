@@ -202,9 +202,11 @@ Session::Impl::MatcherFor Session::Impl::MakeMatcher(const Filter& filter) const
     try {
         from_maker = maker->second(filter.matcher_argument);
     } catch (const std::exception& thrown) {
-        from_maker = MatcherMade{nullptr, thrown.what()};
+        from_maker = MatcherMade{};
+        from_maker.error = thrown.what();
     } catch (...) {
-        from_maker = MatcherMade{nullptr, "the matcher's maker threw"};
+        from_maker = MatcherMade{};
+        from_maker.error = "the matcher's maker threw";
     }
     if (from_maker.matcher == nullptr) {
         made.problem = FilterProblem{FilterFault::kBadMatcherArgument, std::move(from_maker.error)};
@@ -212,6 +214,7 @@ Session::Impl::MatcherFor Session::Impl::MakeMatcher(const Filter& filter) const
     }
 
     made.matcher = std::move(from_maker.matcher);
+    made.required_text = std::move(from_maker.required_text);
     return made;
 }
 

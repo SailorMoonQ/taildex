@@ -105,6 +105,21 @@ check_programs() {
         exit 1
     fi
 
+    # Patterns with text every match holds, which the view looks for before
+    # the pattern is asked: as written, and in another case than the log's.
+    for pattern in 'camera is s.ow' '(?i)THE CAMERA IS SLOW$'; do
+        said=$("$programs/regex_filter" "$scratch/a.log" "$pattern")
+        wanted="[WARN] [1700000002.000000000] [planner]: the camera is slow"
+        if [ "$said" != "$wanted" ]; then
+            printf 'FAIL: regex_filter said of %s:\n%s\nand not:\n%s\n' "$pattern" "$said" "$wanted" >&2
+            exit 1
+        fi
+    done
+
+    # What the example takes from RE2 as text every match holds is held
+    # against the RE2 it was built with.
+    quietly "$programs/required_text_check"
+
     # A line as long as a line may be with a pattern that takes all of it, and
     # a pattern that keeps an engine that tries every way busy without end:
     # what the standard library's regular expressions fall over on.
@@ -160,7 +175,7 @@ quietly "$cmake" -S "$source_dir/examples/core" -B "$scratch/core" -DCMAKE_PREFI
 quietly "$cmake" --build "$scratch/core"
 quietly "$cmake" -S "$source_dir/examples/matcher" -B "$scratch/matcher" -DCMAKE_PREFIX_PATH="$scratch/prefix"
 quietly "$cmake" --build "$scratch/matcher"
-cp "$scratch/matcher/regex_filter" "$scratch/core/"
+cp "$scratch/matcher/regex_filter" "$scratch/matcher/required_text_check" "$scratch/core/"
 check_programs "$scratch/core"
 
 quietly "$cmake" -S "$source_dir/tests/consumer" -B "$scratch/found" \

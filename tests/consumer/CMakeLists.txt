@@ -84,6 +84,10 @@ add_executable(regex_filter ${TAILDEX_EXAMPLES_DIR}/matcher/main.cpp)
 target_link_libraries(regex_filter PRIVATE
     taildex::taildex
     PkgConfig::RE2)
+add_executable(required_text_check ${TAILDEX_EXAMPLES_DIR}/matcher/required_text_check.cpp)
+target_link_libraries(required_text_check PRIVATE
+    taildex::taildex
+    PkgConfig::RE2)
 
 if(CONSUMER_QT)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Quick)

@@ -2,10 +2,15 @@
 // Copyright The taildex Authors
 #pragma once
 //
-// test_matchers.h - two matchers for tests, one of each kind there is.
+// test_matchers.h - matchers for tests, one of each kind there is.
 //
 //   "has"     passes at the first line that holds its argument, as written.
 //             It decides line by line.
+//   "holds"   the same, and its maker says so: a record it passes holds the
+//             argument.
+//   "needs"   passes every record, and its maker says a record it passes
+//             holds the argument. That is more than it needs, and what a
+//             view holds it to.
 //   "lines"   passes a record of exactly as many lines as its argument says.
 //             It can only decide once the record has ended, so it answers
 //             no to every line. An argument that is not a number is refused.
@@ -59,6 +64,25 @@ inline MatcherMade MakeHasMatcher(std::string_view argument) {
     return made;
 }
 
+inline MatcherMade MakeHoldsMatcher(std::string_view argument) {
+    MatcherMade made = MakeHasMatcher(argument);
+    made.required_text.emplace_back(argument);
+    return made;
+}
+
+class EveryRecordMatcher final : public Matcher {
+ public:
+    void Begin() override {}
+    bool Take(std::string_view) override { return true; }
+};
+
+inline MatcherMade MakeNeedsMatcher(std::string_view argument) {
+    MatcherMade made;
+    made.matcher = std::make_unique<EveryRecordMatcher>();
+    made.required_text.emplace_back(argument);
+    return made;
+}
+
 inline MatcherMade MakeLinesMatcher(std::string_view argument) {
     MatcherMade made;
     std::size_t wanted = 0;
@@ -94,6 +118,8 @@ inline MatcherMade MakeThrowingMatcher(std::string_view argument) {
 
 inline void AddTestMatchers(Session& session) {
     session.AddMatcher("has", MakeHasMatcher);
+    session.AddMatcher("holds", MakeHoldsMatcher);
+    session.AddMatcher("needs", MakeNeedsMatcher);
     session.AddMatcher("lines", MakeLinesMatcher);
     session.AddMatcher("throws", MakeThrowingMatcher);
 }

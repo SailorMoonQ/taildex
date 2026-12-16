@@ -152,7 +152,8 @@ class View::Impl {
     // in order, a record at a time.
     session::Timeline::Walk session_runs_;
     Filter filter_;
-    // The words in lower case, as they are compared.
+    // The filter's words and the text its matcher's maker says a record
+    // must hold, in lower case, as they are compared.
     std::vector<std::string> words_;
     // Records that lack a word may be left out a stretch at a time.
     bool can_leave_out_together_ = false;
@@ -248,8 +249,17 @@ void View::Impl::FailTheMatcher(std::string detail) {
 void View::Impl::SetFilter(Filter filter) {
     filter_ = std::move(filter);
 
+    Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
+    matcher_ = std::move(made.matcher);
+    problem_ = std::move(made.problem);
+
+    // What a matcher's maker says every record it passes holds is one more
+    // word each: looked for wherever words are, so that a view is the same
+    // however it is filled, and a record that lacks one is left out with the
+    // records that lack a word, before the matcher is asked.
     words_.clear();
     for (const std::string& word : filter_.words) words_.push_back(Lowered(word));
+    for (const std::string& text : made.required_text) words_.push_back(Lowered(text));
 
     // Bytes are looked through for a word in place of text only when the two
     // cannot differ about it. Text has a replacement character where bytes
@@ -258,10 +268,6 @@ void View::Impl::SetFilter(Filter filter) {
     can_leave_out_together_ = !words_.empty() && std::none_of(words_.begin(), words_.end(), [](const std::string& word) {
         return word.find(kReplacementCharacter) != std::string::npos || text::ToValidUtf8(word) != word;
     });
-
-    Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
-    matcher_ = std::move(made.matcher);
-    problem_ = std::move(made.problem);
 
     StartOver();
 }

@@ -145,10 +145,17 @@ Rows Filtered(Session& session, const Filter& filter) {
         // said to do. A record that nothing follows may still grow, so "lines"
         // has not been asked of it. A name nobody gave, and an argument that
         // is refused, show nothing.
-        if (filter.matcher == "has") {
+        if (filter.matcher == "has" || filter.matcher == "holds") {
             bool has = false;
             for (std::size_t row = begin; row < end; ++row) {
                 if (rows[row].text.find(filter.matcher_argument) != std::string::npos) has = true;
+            }
+            if (!has) passes = false;
+        } else if (filter.matcher == "needs") {
+            // It passes everything, and is held to what its maker said.
+            bool has = false;
+            for (std::size_t row = begin; row < end; ++row) {
+                if (LowerAscii(rows[row].text).find(LowerAscii(filter.matcher_argument)) != std::string::npos) has = true;
             }
             if (!has) passes = false;
         } else if (filter.matcher == "lines") {
@@ -201,8 +208,8 @@ Filter RandomFilter(std::mt19937_64& random, std::size_t stream_count) {
         filter.words.emplace_back(kWords[random() % std::size(kWords)]);
     }
 
-    constexpr std::string_view kMatchers[] = {"", "", "has", "lines", "nobody gave this"};
-    constexpr std::string_view kArguments[] = {"alpha", "under", "1", "2", "3", "x", ""};
+    constexpr std::string_view kMatchers[] = {"", "", "has", "holds", "needs", "lines", "nobody gave this"};
+    constexpr std::string_view kArguments[] = {"alpha", "under", "1", "2", "3", "x", "", "ALPHA", "\xEF\xBF\xBD", "\xBD", "t1 e"};
     filter.matcher = kMatchers[random() % std::size(kMatchers)];
     filter.matcher_argument = kArguments[random() % std::size(kArguments)];
 
@@ -598,6 +605,113 @@ TEST_CASE("a matcher that decides at the end of a record shows it once another r
     CHECK(while_the_second_may_grow == Rows{"0:t1 I one", "0:  under"});
     CHECK(once_it_has_ended == Rows{"0:t1 I one", "0:  under", "0:t2 I two", "0:  under"});
     CHECK(RowsOf(view) == once_it_has_ended);
+}
+
+TEST_CASE("a matcher whose maker says what a record must hold is not shown the records that lack it") {
+    Streams streams;
+    Asked asked;
+    streams.session.AddMatcher("writes", [&asked](std::string_view) {
+        taildex::MatcherMade made;
+        made.matcher = std::make_unique<WritingMatcher>(asked);
+        made.required_text = {"pass"};
+        return made;
+    });
+    std::string text;
+    for (int record = 0; record < 3'000; ++record) {
+        text += record == 1'500 ? "t1 I this one may PASS\n  and has a line under it\n" : "t1 I nothing here\n  and nothing under it\n";
+    }
+    streams.Add(text + "t2 I the last, which may grow\n");
+    View view(streams.session, WithMatcher("writes", ""));
+
+    FillUp(streams.session, view);
+
+    // Held to its maker's word whatever the case; the matcher itself wants
+    // "pass" as written, and does not find it. Of three thousand records it
+    // is shown the one that holds the text, and the last, which may yet come
+    // to hold it.
+    CHECK(RowsOf(view).empty());
+    CHECK(asked.calls == std::vector<std::string>{"begin", "t1 I this one may PASS", "  and has a line under it", "end",
+                                                  "begin", "t2 I the last, which may grow"});
+}
+
+TEST_CASE("text a record must hold is one more condition beside what the matcher says of the record") {
+    Streams streams;
+    streams.Add("t1 I wanted here\nt1 I WANTED too\n  under it\nt1 I nothing\nt1 E wanted, an error\nt2 I end\n");
+    View every_record(streams.session, WithMatcher("needs", "wanted"));
+    View as_written(streams.session, WithMatcher("holds", "wanted"));
+    Filter with_more = WithMatcher("needs", "wanted");
+    with_more.words = {"under"};
+    View with_a_word(streams.session, with_more);
+
+    FillUp(streams.session, every_record);
+    FillUp(streams.session, as_written);
+    FillUp(streams.session, with_a_word);
+
+    CHECK(RowsOf(every_record) == Rows{"0:t1 I wanted here", "0:t1 I WANTED too", "0:  under it", "0:t1 E wanted, an error"});
+    CHECK(RowsOf(as_written) == Rows{"0:t1 I wanted here", "0:t1 E wanted, an error"});
+    CHECK(RowsOf(with_a_word) == Rows{"0:t1 I WANTED too", "0:  under it"});
+}
+
+TEST_CASE("of several texts a record must hold, it must hold each") {
+    Streams streams;
+    streams.session.AddMatcher("both", [](std::string_view) {
+        taildex::MatcherMade made = taildex::testing::MakeNeedsMatcher("first");
+        made.required_text.emplace_back("second");
+        return made;
+    });
+    streams.Add("t1 I first only\nt1 I second only\nt1 I second\n  and first under it\nt1 I neither\nt2 I end\n");
+    View view(streams.session, WithMatcher("both", ""));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I second", "0:  and first under it"});
+}
+
+TEST_CASE("text a record must hold is looked for in what a row shows, as a word is") {
+    Streams streams;
+    std::string text;
+    for (int record = 0; record < 300; ++record) text += "t1 I \x1b[2mnothing\x1b[0m here\n";
+    streams.Add(text + "t1 I wan\x1b[1mted\x1b[0m here\nt1 I be\xffta\nt2 I end\n");
+    View coloured(streams.session, WithMatcher("needs", "wanted"));
+    View not_text(streams.session, WithMatcher("needs", "e\xEF\xBF\xBDt"));
+
+    FillUp(streams.session, coloured);
+    FillUp(streams.session, not_text);
+
+    CHECK(RowsOf(coloured) == Rows{"0:t1 I wanted here"});
+    CHECK(RowsOf(not_text) == Rows{"0:t1 I be\xEF\xBF\xBDta"});
+}
+
+TEST_CASE("a matcher that decides at the end of a record is asked only of records that hold what it must") {
+    Streams streams;
+    streams.session.AddMatcher("two lines with", [](std::string_view argument) {
+        taildex::MatcherMade made = taildex::testing::MakeLinesMatcher("2");
+        made.required_text.emplace_back(argument);
+        return made;
+    });
+    std::string text;
+    for (int record = 0; record < 500; ++record) text += "t1 I nothing here\n  and nothing under it\n";
+    streams.Add(text + "t1 I wanted\n  in two lines\nt1 I wanted in one\nt1 I wanted\n  in\n  three\nt2 I end\n");
+    View view(streams.session, WithMatcher("two lines with", "wanted"));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I wanted", "0:  in two lines"});
+}
+
+TEST_CASE("a maker that says a record must hold nothing, or the empty text, leaves the matcher to say") {
+    Streams streams;
+    streams.session.AddMatcher("empty", [](std::string_view argument) {
+        taildex::MatcherMade made = taildex::testing::MakeHasMatcher(argument);
+        made.required_text = {""};
+        return made;
+    });
+    streams.Add("t1 I alpha\nt1 I beta\nt2 I end\n");
+    View view(streams.session, WithMatcher("empty", "beta"));
+
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I beta"});
 }
 
 TEST_CASE("a filter that names a matcher nobody gave shows nothing, and says why") {

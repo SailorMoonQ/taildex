@@ -63,6 +63,8 @@ class Session::Impl {
     // names none; a problem when it cannot be made.
     struct MatcherFor {
         std::unique_ptr<Matcher> matcher;
+        // Text every record the matcher passes holds, by its maker's word.
+        std::vector<std::string> required_text;
         std::optional<FilterProblem> problem;
     };
     [[nodiscard]] MatcherFor MakeMatcher(const Filter& filter) const;

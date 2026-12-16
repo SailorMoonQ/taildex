@@ -58,10 +58,21 @@
 // passes. The view counts the bytes it reads towards its budget, not the
 // time a matcher takes over them.
 //
+// TEXT A RECORD MUST HOLD TO PASS makes that cost small. Most rules cannot
+// pass a record that lacks some run of characters: a regular expression
+// "timeout after \d+ ms" passes nothing without "timeout after ". A maker
+// that knows such text says so (MatcherMade::required_text), and the view
+// leaves out the records that lack it the way it leaves out records that
+// lack a filter's word, megabytes at a time, without making their lines
+// into text or showing them to the matcher. Over a log where few records
+// hold the text, that is the difference between a matcher's speed and a
+// word's.
+//
 #include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace taildex {
 
@@ -87,6 +98,21 @@ struct MatcherMade {
     // Not empty when the argument is not one the matcher takes (a pattern
     // that does not compile); `matcher` is then empty.
     std::string error;
+    // Text every record the matcher passes holds: each of these is in one of
+    // the record's lines, as a row shows the line, whatever the case of its
+    // ASCII letters. Empty when the maker knows of none, which is always
+    // right.
+    //
+    // It is a promise, and the view holds the matcher to it: these are
+    // looked for as the filter's own words are, and a record that lacks one
+    // is not shown and may never be shown to the matcher. So text the
+    // matcher would pass a record without must not be here; text in another
+    // case than the matcher wants may be, since the matcher is still asked.
+    // Each is looked for in every megabyte of the log: one or two that are
+    // rare in it help, and many cost more than they save. How many there
+    // are is the maker's to bound, as what a matcher does with a pattern
+    // somebody sent is the matcher's.
+    std::vector<std::string> required_text;
 };
 
 // Makes a matcher for one view from the argument its filter carries. Called

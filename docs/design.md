@@ -342,6 +342,21 @@ responder refuses the question with that reason and what the matcher's maker
 said of the argument, cut to a length. A mirror that is refused has no view:
 it empties, in another generation, and says why.
 
+**A matcher's maker may say what a record must hold to pass**
+(`MatcherMade::required_text`), and then most records are never shown to
+the matcher. The text is looked for exactly as a filter's words are, in
+both of the ways a view goes through records, and not only where records
+are left out a stretch at a time. That makes it a promise the view holds
+the matcher to, and that is the point: were it only a hint for the fast
+way, a maker that said too much would make a view that depends on how it
+was filled, on the budget, on whether the log has colour in it, on what
+other streams lie between. Held to, a wrong word from a maker hides
+records, the same ones every time. It is the maker that says it and not
+the matcher: it is known when the matcher is made, it cannot change while
+a view is filled, and a maker is already where an argument is refused and
+what is thrown is caught. Nothing of it crosses a wire; the matcher is
+beside the session, and so is its text.
+
 **Protocol 2.** A filter gained two fields and a refusal gained two reasons
 and a line of detail, so the number moved. Protocol 1 is not spoken any
 more: there was nobody to speak it to.
@@ -809,7 +824,30 @@ A matcher is asked about every record the other conditions let through, a
 line at a time, so a filter with a matcher and no word is not helped by any
 of that. One that only looks for a run of characters in a line took 3.2 s
 over the flood: asking a matcher costs little beside making lines into
-text, and what one costs is what it does with a line. What a filtered
+text, and what one costs is what it does with a line.
+
+Unless its maker says what a record must hold to pass. The example's
+matcher of RE2 asks RE2 for that, and over the day of the flood:
+
+| Pattern | Text every match holds | Asked of every record | With the text looked for first |
+| --- | --- | --- | --- |
+| `zzzz \d+` | `zzzz `, which no record holds | 4.7 s | 0.5 s |
+| `camera.*\d+` | `camera`, which one record in four holds | 3.9 s | 1.4 s |
+| `(?i)TIMEOUT` | `timeout`, which no record holds | 4.9 s | 0.9 s |
+| `\d\d\d\d$` | none | 4.8 s | 4.8 s |
+
+Each is what the same text takes as a filter's word. The third is slower
+than its text is rare, as the word `timeout` is, 0.9 s: a word is looked
+for by its first letter in either case, and a log is full of the letter t.
+The example gives the longest two texts of a pattern and no more. Ten that
+every line holds made a pattern that matches nothing a third slower than
+asking it of every record, 0.49 s and 0.64 s over six hours of the steady
+log; with two it is 0.52 s. Four streams whose
+records alternate gain the same: 1.9 s and 0.24 s for the first pattern.
+A log with colour on every line does not, since it is gone through a
+record at a time and the matcher is still shown every line: there the
+text is one more thing looked for, and six hours of the steady log took
+0.65 s and take 0.72 s. What a filtered
 view holds is small beside the indexes: under a megabyte in every case above,
 and nothing to speak of when it lets everything through or nothing.
 
@@ -1044,6 +1082,28 @@ sixty-three quiet ones took half as long again by a word. And looking up
 what the index says of a line, which is done for every line, had grown past
 what the compiler puts in place of a call: a tenth slower for one stream.
 It is a few lines now, with the fetching apart.
+
+Text a record must hold is held by the view's property test, which has
+two more matchers: one whose maker says what the matcher looks for, and one
+that passes every record and whose maker says more than that, so that what
+the view holds it to is all that decides. Their arguments are in both
+cases, and among them the character put where bytes were not text and a
+part of it. Seven bugs planted: five caught as the tests stood, one gap now
+tested (only the first of several texts looked for), and one that changes
+nothing, text kept for a filter that already shows nothing. The view's
+property test was run for 600,000 scripts more by hand.
+
+What the example takes from RE2 as such text is held against RE2 itself
+(`examples/matcher/required_text_check.cpp`, run by the consumer check):
+twenty thousand patterns made of alternation, parts that may be absent,
+folded case, classes, anchors and letters that are not ASCII, each against
+lines made of the same words, and every line a pattern matches must hold
+the text given for the pattern, and no more than two may be given. Each
+safeguard of the example was taken
+out in turn to see the check fail: runs of ASCII only, "k" and "s" where
+case may fold, the atoms that are not needed left in, each of the three
+signs that a pattern may match more than ASCII, and the two at the most. One did not fail and
+was dropped: RE2 does not make the dotted capital I into "i".
 
 Two things the benchmark's own words did not show, and a review did. Looking
 for a word cost the rest of the megabyte each time when the word's first
