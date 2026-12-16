@@ -146,6 +146,9 @@ class View::Impl {
     [[nodiscard]] bool ReadStretch(const session::RunOfRows& run, std::uint64_t first_line, std::size_t budget_left);
 
     Session::Impl& session_;
+    // Where in the session's rows the view has got to: it goes through them
+    // in order, a record at a time.
+    session::Timeline::Walk session_runs_;
     Filter filter_;
     // The words in lower case, as they are compared.
     std::vector<std::string> words_;
@@ -196,7 +199,7 @@ class View::Impl {
     std::vector<LinesKept> lines_;
 };
 
-View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session) { SetFilter(std::move(filter)); }
+View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session), session_runs_(session.Rows()) { SetFilter(std::move(filter)); }
 
 ViewState View::Impl::Advance(std::size_t budget) {
     if (session_.State().generation != session_generation_) StartOver();
@@ -312,7 +315,8 @@ std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::ui
 std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
 
 std::size_t View::Impl::MemoryBytes() const {
-    std::size_t bytes = rows_.MemoryBytes() + stretch_.bytes.capacity() + lines_.capacity() * sizeof(LinesKept);
+    std::size_t bytes = rows_.MemoryBytes() + session_runs_.MemoryBytes() + stretch_.bytes.capacity() +
+                        lines_.capacity() * sizeof(LinesKept);
     for (const LinesKept& kept : lines_) bytes += kept.lines.capacity() * sizeof(index::LineSpan);
 
     return bytes;
@@ -546,7 +550,7 @@ std::optional<View::Impl::Looked> View::Impl::LeaveOutWhatLacksAWord(
 
 View::Impl::Looked View::Impl::LookAtNext(std::size_t budget_left) {
     const session::Timeline& session_rows = session_.Rows();
-    const session::RunOfRows run = session_rows.RunAt(looked_at_);
+    const session::RunOfRows run = session_runs_.RunAt(looked_at_);
     const StreamId stream = run.first.stream;
     const std::uint64_t first_line = run.first.line + (looked_at_ - run.first_row);
     const std::uint64_t run_end_line = run.first.line + run.row_count;

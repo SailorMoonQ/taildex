@@ -125,6 +125,7 @@ void Timeline::Clear() {
     open_lines_before_.clear();
     lines_placed_.clear();
     row_count_ = 0;
+    ++clear_count_;
 }
 
 std::size_t Timeline::MemoryBytes() const {
@@ -231,6 +232,74 @@ void Timeline::Seal() {
     open_.clear();
     open_first_row_ = row_count_;
     open_lines_before_ = lines_placed_;
+}
+
+Timeline::Walk::Walk(const Timeline& timeline) : timeline_(timeline) {}
+
+RunOfRows Timeline::Walk::RunAt(std::uint64_t row) {
+    const bool can_go_on = is_somewhere_ && clear_count_ == timeline_.clear_count_ && row >= first_row_;
+    if (!can_go_on) LookUp(row);
+
+    // On through the runs to the one that holds the row.
+    Run run = timeline_.RunIn(block_, index_);
+    for (std::size_t steps = 0; row >= first_row_ + run.line_count; ++steps) {
+        if (steps == kRunsPerBlock) {
+            LookUp(row);
+            run = timeline_.RunIn(block_, index_);
+            break;
+        }
+
+        GoToTheNextRun(run);
+        run = timeline_.RunIn(block_, index_);
+    }
+
+    // A stream first seen here had no lines before.
+    if (run.stream >= lines_before_.size()) lines_before_.resize(std::size_t{run.stream} + 1, 0);
+
+    RunOfRows rows;
+    rows.first_row = first_row_;
+    rows.row_count = run.line_count;
+    rows.first.stream = run.stream;
+    rows.first.line = lines_before_[run.stream];
+    return rows;
+}
+
+std::size_t Timeline::Walk::MemoryBytes() const { return lines_before_.capacity() * kCursorBytes; }
+
+void Timeline::Walk::LookUp(std::uint64_t row) {
+    const StoredRun found = timeline_.Find(row);
+
+    is_somewhere_ = true;
+    clear_count_ = timeline_.clear_count_;
+    block_ = found.block;
+    index_ = found.index;
+    first_row_ = found.first_row;
+
+    // The lines of every stream before the run: the ones before its block,
+    // and the ones of the block's runs before it.
+    lines_before_.assign(timeline_.lines_placed_.size(), 0);
+    for (std::size_t stream = 0; stream < lines_before_.size(); ++stream) {
+        lines_before_[stream] = timeline_.LinesBefore(block_, static_cast<std::uint32_t>(stream));
+    }
+    for (std::size_t index = 0; index < index_; ++index) {
+        const Run earlier = timeline_.RunIn(block_, index);
+        lines_before_[earlier.stream] += earlier.line_count;
+    }
+}
+
+void Timeline::Walk::GoToTheNextRun(const Run& run) {
+    if (run.stream >= lines_before_.size()) lines_before_.resize(std::size_t{run.stream} + 1, 0);
+
+    lines_before_[run.stream] += run.line_count;
+    first_row_ += run.line_count;
+
+    // A block that has a run after its last one is full and sealed, whether
+    // or not it was when the walk came to it.
+    ++index_;
+    if (index_ == kRunsPerBlock) {
+        ++block_;
+        index_ = 0;
+    }
 }
 
 }  // namespace taildex::session

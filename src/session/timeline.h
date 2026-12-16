@@ -50,6 +50,8 @@ struct RunOfRows {
 
 class Timeline {
  public:
+    class Walk;
+
     // `line_count` more rows at the end: the next lines of `stream`.
     void Append(std::uint32_t stream, std::uint64_t line_count);
 
@@ -58,7 +60,8 @@ class Timeline {
     // Where `row` is; it must be below RowCount().
     [[nodiscard]] Place At(std::uint64_t row) const;
 
-    // The run `row` is in; it must be below RowCount().
+    // The run `row` is in; it must be below RowCount(). Looked up from
+    // nothing each time: whoever asks for row after row keeps a Walk.
     [[nodiscard]] RunOfRows RunAt(std::uint64_t row) const;
 
     // How many lines of `stream` are rows.
@@ -119,6 +122,46 @@ class Timeline {
     // How many lines of each stream are rows.
     std::vector<std::uint64_t> lines_placed_;
     std::uint64_t row_count_ = 0;
+    // How many times it was cleared: a Walk made before is nowhere in it.
+    std::uint64_t clear_count_ = 0;
+};
+
+// The run a row is in, for somebody who asks about rows in order.
+//
+// It stays at the run it was last asked about and knows how many lines of
+// every stream came before that run. A row in the same run, or in one a
+// little further on, is then reached by going from run to run, where
+// Timeline::RunAt looks through a block of runs for every row it is asked
+// about: with streams whose records alternate line by line that was half a
+// microsecond a row. A row before the run, or far after it, is looked up.
+//
+// It answers what Timeline::RunAt answers, always: the timeline may grow or
+// be cleared between two questions. It must not outlive the timeline.
+class Timeline::Walk {
+ public:
+    explicit Walk(const Timeline& timeline);
+
+    // The run `row` is in; it must be below the timeline's RowCount().
+    [[nodiscard]] RunOfRows RunAt(std::uint64_t row);
+
+    // The bytes this holds on the heap, by its own count.
+    [[nodiscard]] std::size_t MemoryBytes() const;
+
+ private:
+    void LookUp(std::uint64_t row);
+    void GoToTheNextRun(const Run& run);
+
+    const Timeline& timeline_;
+
+    // Where it is: a stored run, the row it begins at, and how many lines of
+    // each stream came before it. Not how long the run is: the timeline's
+    // last run grows.
+    bool is_somewhere_ = false;
+    std::uint64_t clear_count_ = 0;
+    std::size_t block_ = 0;
+    std::size_t index_ = 0;
+    std::uint64_t first_row_ = 0;
+    std::vector<std::uint64_t> lines_before_;
 };
 
 }  // namespace taildex::session

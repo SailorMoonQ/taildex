@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright The taildex Authors
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <random>
@@ -261,4 +262,145 @@ TEST_CASE("streams that alternate line by line cost a few bytes a row") {
     // A byte for the stream and a byte for the count, and each block's
     // account of what came before it.
     CHECK(static_cast<double>(timeline.MemoryBytes()) / static_cast<double>(rows) < 2.5);
+}
+
+namespace {
+
+void RequireSameRun(const RunOfRows& run, const RunOfRows& expected) {
+    REQUIRE(run.first_row == expected.first_row);
+    REQUIRE(run.row_count == expected.row_count);
+    REQUIRE(run.first.stream == expected.first.stream);
+    REQUIRE(run.first.line == expected.first.line);
+}
+
+}  // namespace
+
+TEST_CASE("a walk gives the run of each row asked about in order") {
+    Timeline timeline;
+    timeline.Append(0, 2);     // rows 0-1
+    timeline.Append(1, 3);     // rows 2-4
+    timeline.Append(0, 1);     // row 5
+    Timeline::Walk walk(timeline);
+
+    for (std::uint64_t row = 0; row < timeline.RowCount(); ++row) {
+        INFO("row " << row);
+        RequireSameRun(walk.RunAt(row), timeline.RunAt(row));
+    }
+    CHECK(walk.RunAt(5).first.line == 2);
+}
+
+TEST_CASE("a walk gives a run as long as it has grown since") {
+    Timeline timeline;
+    timeline.Append(0, 2);
+    timeline.Append(1, 1);
+    Timeline::Walk walk(timeline);
+    REQUIRE(walk.RunAt(2).row_count == 1);
+
+    timeline.Append(1, 4);
+
+    CHECK(walk.RunAt(2).row_count == 5);
+    CHECK(walk.RunAt(6).first_row == 2);
+}
+
+TEST_CASE("a walk goes on from a block that was full, and from one sealed since") {
+    Timeline timeline;
+    for (std::size_t run = 0; run < kRunsPerBlock; ++run) timeline.Append(run % 2, 1);
+    Timeline::Walk walk(timeline);
+    const std::uint64_t last_row = kRunsPerBlock - 1;
+    REQUIRE(walk.RunAt(last_row).row_count == 1);
+
+    // The full block's last run grows, and only then does another run seal it.
+    timeline.Append(1, 2);
+    CHECK(walk.RunAt(last_row + 2).row_count == 3);
+    timeline.Append(0, 1);
+    timeline.Append(1, 1);
+
+    RequireSameRun(walk.RunAt(last_row + 3), timeline.RunAt(last_row + 3));
+    RequireSameRun(walk.RunAt(last_row + 4), timeline.RunAt(last_row + 4));
+    CHECK(walk.RunAt(last_row + 4).first.line == kRunsPerBlock / 2 + 2);
+}
+
+TEST_CASE("a walk knows the lines of a stream first seen after it began") {
+    Timeline timeline;
+    timeline.Append(0, 3);
+    Timeline::Walk walk(timeline);
+    REQUIRE(walk.RunAt(0).row_count == 3);
+
+    timeline.Append(4, 2);
+    timeline.Append(0, 1);
+    timeline.Append(4, 1);
+
+    CHECK(walk.RunAt(3).first.stream == 4);
+    CHECK(walk.RunAt(3).first.line == 0);
+    CHECK(walk.RunAt(6).first.line == 2);
+}
+
+TEST_CASE("a walk asked about an earlier row, or one far on, gives its run") {
+    Timeline timeline;
+    for (std::size_t run = 0; run < 5 * kRunsPerBlock; ++run) timeline.Append(static_cast<std::uint32_t>(run % 3), 1 + run % 2);
+    Timeline::Walk walk(timeline);
+    const std::uint64_t far_row = timeline.RowCount() - 2;
+
+    RequireSameRun(walk.RunAt(10), timeline.RunAt(10));
+    RequireSameRun(walk.RunAt(far_row), timeline.RunAt(far_row));
+    RequireSameRun(walk.RunAt(4), timeline.RunAt(4));
+    RequireSameRun(walk.RunAt(5), timeline.RunAt(5));
+}
+
+TEST_CASE("a walk over a timeline that was cleared and filled again is in the new one") {
+    Timeline timeline;
+    timeline.Append(0, 2);
+    timeline.Append(1, 2);
+    timeline.Append(0, 2);
+    Timeline::Walk walk(timeline);
+    REQUIRE(walk.RunAt(5).first.line == 2);
+
+    timeline.Clear();
+    timeline.Append(1, 4);
+    timeline.Append(0, 3);
+
+    // Row 5 was line 3 of stream 0 before, and the walk stood at its run.
+    CHECK(walk.RunAt(5).first_row == 4);
+    CHECK(walk.RunAt(5).first.line == 0);
+    CHECK(walk.RunAt(5).row_count == 3);
+}
+
+TEST_CASE("walks over a timeline that grows and is cleared answer as the order kept a row at a time") {
+    std::mt19937 random(20261215);
+    const auto below = [&random](std::uint64_t end) { return std::uniform_int_distribution<std::uint64_t>(0, end - 1)(random); };
+
+    for (int round = 0; round < 40; ++round) {
+        Timeline timeline;
+        PlainOrder plain;
+        std::vector<Timeline::Walk> walks(3, Timeline::Walk(timeline));
+        std::vector<std::uint64_t> last_asked(walks.size(), 0);
+        // Runs of one line mostly, as records that alternate make them, or
+        // long ones; few streams at first and more later.
+        const bool short_runs = round % 2 == 0;
+
+        for (int step = 0; step < 3000; ++step) {
+            const std::uint64_t what = below(100);
+            if (what < 1 && round % 4 == 3) {
+                timeline.Clear();
+                plain = PlainOrder();
+            } else if (what < 55) {
+                const std::uint32_t stream = static_cast<std::uint32_t>(below(step < 1500 ? 3 : 7));
+                const std::uint64_t line_count = short_runs ? 1 + below(2) : 1 + below(40);
+                timeline.Append(stream, line_count);
+                plain.Append(stream, line_count);
+            } else if (plain.RowCount() > 0) {
+                // Mostly the row asked about last or one a little further
+                // on, as a view asks; now and then any row at all.
+                const std::size_t walk = static_cast<std::size_t>(below(walks.size()));
+                std::uint64_t row = below(plain.RowCount());
+                if (below(10) < 8 && last_asked[walk] < plain.RowCount()) {
+                    row = std::min<std::uint64_t>(last_asked[walk] + below(4), plain.RowCount() - 1);
+                }
+                last_asked[walk] = row;
+
+                INFO("round " << round << ", step " << step << ", row " << row);
+                RequireSameRun(walks[walk].RunAt(row), plain.RunAt(static_cast<std::size_t>(row)));
+            }
+        }
+    }
 }

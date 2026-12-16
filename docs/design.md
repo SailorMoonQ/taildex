@@ -760,17 +760,18 @@ were measured, six hours of the steady log each, 1.3 million rows a stream:
 | --- | --- | --- |
 | One stream | 0.03 s | 0.05 to 0.2 s |
 | The same stream with a colour on every line | 0.03 s | 0.7 s |
-| Four such streams, their records alternating line by line | 2.8 s | 4.8 s |
+| Four such streams, their records alternating line by line | 0.1 s | 2.0 s |
 
 A log with colour in it is gone through a record at a time, as every log
-was before. Streams whose records alternate cost half a microsecond a row
-before any text is read: every row is a run of its own in the session's
-timeline, and finding the run a row is in looks through a block of runs each
-time. Going from one run to the next without looking it up again is not
-done. Until this was measured it was ten times worse: the lines of one
-stream's index were kept at a time, and with streams alternating they were
-fetched again, a thousand of them, for every record; 49 s for those four
-streams. They are kept for each stream now.
+was before. With streams whose records alternate, every row is a run of its
+own in the session's timeline, and a view goes from one run to the next as
+it goes through the rows (`Timeline::Walk`). Looking up the run of each row
+from nothing, which is what it did at first, was half a microsecond a row
+and 2.8 s by level. The lines of each stream's index are kept for each
+stream; with one stream's kept at a time they were fetched again, a thousand
+of them, for every record, and the four streams took 49 s. What is left by a
+word is the reading: a run of one line is too short to be looked through as
+a stretch, so each record's text is read on its own.
 
 A level filter reads no text, only what the index says of each line. A word
 filter reads the log again each time the filter is changed, for each view,
