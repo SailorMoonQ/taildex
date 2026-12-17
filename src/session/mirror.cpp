@@ -26,7 +26,11 @@ constexpr std::size_t kFewestBlocks = 4;
 constexpr std::size_t kMaxStreamTextBytes = 4096;
 
 std::size_t BlocksFor(std::size_t rows_kept) {
-    return std::max(kFewestBlocks, (rows_kept + kBlockRows - 1) / kBlockRows);
+    // In size_t: the division is uint64_t, which is not size_t everywhere
+    // (unsigned long long against unsigned long on macOS), and std::max wants one type.
+    const auto blocks = static_cast<std::size_t>((rows_kept + kBlockRows - 1) / kBlockRows);
+
+    return std::max(kFewestBlocks, blocks);
 }
 
 // A row as it is kept: what came off a wire, made safe to use.
