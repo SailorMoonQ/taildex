@@ -232,6 +232,48 @@ TEST_CASE("a stream that never writes a timestamp is a record a line") {
     CHECK(LevelsOf(index) == std::vector<Level>(4, Level::kNone));
 }
 
+// Reads "t " as the start of an info record, and of any other line says it
+// is an error when it holds "FAIL".
+class SaysOfLoneLines final : public Format {
+ public:
+    taildex::ParsedLine Parse(std::string_view line) const override {
+        taildex::ParsedLine parsed;
+        parsed.message = line;
+        if (line.substr(0, 2) == "t ") {
+            parsed.starts_record = true;
+            parsed.level = Level::kInfo;
+        } else if (line.find("FAIL") != std::string_view::npos) {
+            parsed.level = Level::kError;
+        }
+
+        return parsed;
+    }
+};
+
+TEST_CASE("a line that is a record by itself is as severe as its format says, and one under a record as the record") {
+    const SaysOfLoneLines format;
+    MemorySource source(
+        "starting\n"
+        "FAIL before any record\n"
+        "t a record\n"
+        "FAIL under the record\n"
+        "past what the record takes\n"
+        "FAIL past it too\n");
+    IndexOptions options = With(format);
+    options.max_record_lines = 2;
+    ToldRecords told;
+    LineIndex index(source, options);
+
+    index.Advance(kNoBudget, told);
+
+    CHECK(RecordsOf(index) == "BBB-BB");
+    // The line under the record is the record's, whatever it says of itself.
+    CHECK(LevelsOf(index) == std::vector<Level>{Level::kNone, Level::kError, Level::kInfo, Level::kInfo,
+                                                Level::kNone, Level::kError});
+    // Whoever counts records by level is told the same.
+    CHECK(told.levels == std::vector<Level>{Level::kNone, Level::kError, Level::kInfo, Level::kNone, Level::kError});
+}
+
 TEST_CASE("the pieces of a cut line are one record, and lines under it still join it") {
     const std::unique_ptr<Format> format = taildex::RcutilsFormat();
     const std::string long_message(100, 'x');

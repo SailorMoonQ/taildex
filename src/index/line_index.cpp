@@ -314,12 +314,14 @@ std::uint8_t LineIndex::FoldIntoRecord(std::string_view head) {
         return LevelBits(record_level_);
     }
 
-    // Nothing to carry on: a record by itself, which nothing carries on.
+    // Nothing to carry on: a record by itself, which nothing carries on. It
+    // is as severe as its format says a line that begins no record is, which
+    // for a format that says nothing is not at all.
     record_lines_ = 1;
     record_recognised_ = false;
-    record_level_ = Level::kNone;
-    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt, Level::kNone);
-    return kRecordStartFlag;
+    record_level_ = parsed.level;
+    if (record_sink_ != nullptr) record_sink_->OnRecord(table_.Size(), std::nullopt, record_level_);
+    return static_cast<std::uint8_t>(kRecordStartFlag | LevelBits(record_level_));
 }
 
 void LineIndex::RememberEnds(std::string_view bytes) {

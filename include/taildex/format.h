@@ -9,9 +9,18 @@
 // what. It is a pure reading of the text it is given: no state between lines,
 // no I/O, no clock.
 //
-// NOTHING IS GUESSED. A line a format does not recognise is all message and
-// begins no record. A line that names no level has none: a word like "error"
-// in a message is not a level. A timestamp that cannot be read gives no time.
+// NOTHING IS GUESSED by the formats built in. A line one of them does not
+// recognise is all message and begins no record. A line that names no level
+// has none: a word like "error" in a message is not a level. A timestamp
+// that cannot be read gives no time.
+//
+// A LINE THAT BEGINS NO RECORD carries on the record above it and is as
+// severe as that record. Where there is none to carry on (a stream that
+// stamps nothing, the lines past what a record may hold) it is a record by
+// itself, and then it is as severe as the format says it is. The formats
+// built in say nothing, so it has no level. A format of the caller's that
+// knows what its program prints without a logger, and how to tell a failure
+// among it, may say.
 //
 // The text a format is given has had terminal escape sequences removed
 // already, and may be only the beginning of a long line.
@@ -76,10 +85,14 @@ inline constexpr std::size_t kLevelCount = 7;
 struct ParsedLine {
     // The line is the first of a record. Otherwise it carries on the record
     // above it, or is a line on its own, and everything below is empty but
-    // the message.
+    // the message and, if the format has something to say of such a line,
+    // the level.
     bool starts_record = false;
     // Nanoseconds since 1970-01-01T00:00:00Z.
     std::optional<std::int64_t> time_nanos;
+    // Of a line that begins a record, the record's. Of one that does not,
+    // how severe it is if it turns out to be a record by itself: it is not
+    // used when the line carries a record on.
     Level level = Level::kNone;
     // Who logged it: a logger, a node. Empty when the line names nobody.
     std::string_view name;

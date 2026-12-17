@@ -669,8 +669,11 @@ that from running away:
 
 - Only a record a format recognised is carried on, and only up to a number of
   lines (256 unless told otherwise). A line with no such record to join is a
-  record by itself, of no level. So a stream that never writes a timestamp is
-  one record a line, not one record without end.
+  record by itself. So a stream that never writes a timestamp is one record
+  a line, not one record without end. Such a line is as severe as its format
+  says a line that begins no record is: the formats built in say nothing and
+  it has no level, and a format of the caller's may read one off it, for a
+  program whose output outside its logger the caller knows how to read.
 - A piece after a cut never begins a record: it is the rest of a line.
 
 This has a consequence worth saying plainly. Output a program prints with no
@@ -681,8 +684,9 @@ every stamped line is followed by a hundred raw ones, so the flood is five
 records a second of 101 lines each; with records limited to 64 lines it would
 be 38 records for each stamped line.
 
-No level is read out of a message. A line saying "error" somewhere is not an
-error, and nothing infers a stack trace from how lines look.
+The formats built in read no level out of a message. A line saying "error"
+somewhere is not an error to them, and nothing infers a stack trace from how
+lines look.
 
 The format is shown the beginning of a line, at most 512 bytes, with terminal
 escape sequences removed. A level that lies past that is not seen: the line

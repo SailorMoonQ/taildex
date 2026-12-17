@@ -781,10 +781,16 @@ from whom, saying what. Four are built in
 wrote the log was, for timestamps that name no zone. `FirstOf()` tries
 several formats in order, for a file more than one logger writes to.
 
-Nothing is guessed. A line a format does not recognise is not split into
-fields: it carries on the record above it, or is a record by itself when
-there is none. A line that names no level has none, and a word like "error"
-in a message is not a level.
+The formats built in guess nothing. A line one of them does not recognise
+is not split into fields: it carries on the record above it, or is a record
+by itself when there is none. A line that names no level has none, and a
+word like "error" in a message is not a level.
+
+A format of your own may say more of a line that begins no record. The
+`level` it gives such a line is the line's when the line is a record by
+itself, and is not used when the line carries a record on. That is for a
+program that prints outside its logger and whose failures you know how to
+tell.
 
 A format for another logger is a class with one function. This one reads
 lines like `2023-11-14T22:13:20.5Z W the camera is slow`, from
