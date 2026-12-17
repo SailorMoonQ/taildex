@@ -155,6 +155,15 @@ std::optional<RecordRows> ViewListModel::RecordOf(int model_row) {
     return record;
 }
 
+std::optional<RowOfLine> ViewListModel::RowOf(const LineOfStream& line) {
+    std::optional<RowOfLine> where = mirror_.RowOf(shown_.generation, line);
+    if (!where || where->row < shown_.first_row) return std::nullopt;
+
+    // In the model's rows, and no further than one past its last.
+    where->row = std::min(where->row - shown_.first_row, static_cast<std::uint64_t>(rows_));
+    return where;
+}
+
 std::optional<Counts> ViewListModel::CountsSoFar() { return mirror_.CountsSoFar(); }
 
 std::optional<std::vector<StreamState>> ViewListModel::Streams() { return mirror_.Streams(); }

@@ -20,7 +20,9 @@ namespace taildex::qt {
 RowWindowModel::RowWindowModel(ViewListModel& source, QObject* parent) : QAbstractListModel(parent), source_(source) {
     connect(&source_, &QAbstractItemModel::rowsInserted, this, &RowWindowModel::OnSourceRowsInserted);
     connect(&source_, &QAbstractItemModel::rowsRemoved, this, &RowWindowModel::OnSourceRowsRemoved);
-    connect(&source_, &QAbstractItemModel::modelAboutToBeReset, this, &RowWindowModel::beginResetModel);
+    connect(&source_, &QAbstractItemModel::modelAboutToBeReset, this, &RowWindowModel::OnSourceAboutToBeReset);
+    connect(&source_, &ViewListModel::heard, this, &RowWindowModel::SeekTheLine);
+    connect(&source_, &ViewListModel::caughtUpChanged, this, &RowWindowModel::SeekTheLine);
     connect(&source_, &QAbstractItemModel::modelReset, this, &RowWindowModel::OnSourceReset);
     connect(&source_, &QAbstractItemModel::dataChanged, this, &RowWindowModel::OnSourceDataChanged);
 }
@@ -38,6 +40,7 @@ QHash<int, QByteArray> RowWindowModel::roleNames() const { return source_.roleNa
 int RowWindowModel::firstRow() const { return first_row_; }
 
 void RowWindowModel::setFirstRow(int row) {
+    StopSeeking();
     Place(row);
     SetFollowsEnd(first_row_ == FirstRowAtEnd());
 }
@@ -49,13 +52,16 @@ void RowWindowModel::setWindowRows(int rows) {
     if (window_rows == window_rows_) return;
 
     window_rows_ = window_rows;
-    Place(follows_end_ ? FirstRowAtEnd() : first_row_);
+    if (!line_sought_) Place(follows_end_ ? FirstRowAtEnd() : first_row_);
     emit windowRowsChanged();
 }
 
 bool RowWindowModel::followsEnd() const { return follows_end_; }
 
 void RowWindowModel::setFollowsEnd(bool follows) {
+    // Whoever has it follow the end no longer wants the line.
+    if (follows) StopSeeking();
+
     SetFollowsEnd(follows);
     if (follows_end_) Place(FirstRowAtEnd());
 }
@@ -94,6 +100,9 @@ void RowWindowModel::Place(int first_row) {
         endInsertRows();
     }
 
+    if (moves) first_line_.reset();
+    NoteTheFirstLine();
+
     if (moves) emit firstRowChanged();
 }
 
@@ -105,7 +114,7 @@ void RowWindowModel::SetFollowsEnd(bool follows) {
 }
 
 void RowWindowModel::OnSourceRowsInserted() {
-    Place(follows_end_ ? FirstRowAtEnd() : first_row_);
+    if (!line_sought_) Place(follows_end_ ? FirstRowAtEnd() : first_row_);
     emit sourceRowsChanged();
 }
 
@@ -116,26 +125,99 @@ void RowWindowModel::OnSourceRowsRemoved(const QModelIndex& /*parent*/, int firs
     const bool has_the_same_rows = first_row_ >= gone;
     first_row_ = std::max(0, first_row_ - gone);
 
-    Place(follows_end_ ? FirstRowAtEnd() : first_row_);
+    if (!line_sought_) Place(follows_end_ ? FirstRowAtEnd() : first_row_);
+    if (!has_the_same_rows) first_line_.reset();
+    NoteTheFirstLine();
     if (!has_the_same_rows && rows_ > 0) emit dataChanged(index(0), index(rows_ - 1));
 
     emit firstRowChanged();
     emit sourceRowsChanged();
 }
 
+void RowWindowModel::OnSourceAboutToBeReset() {
+    // The line somebody was shown, while its row can still be read. One
+    // already sought is still the one wanted.
+    const bool was_seeking = line_sought_.has_value();
+    if (!follows_end_ && !line_sought_) line_sought_ = first_line_;
+    if (follows_end_) line_sought_.reset();
+
+    beginResetModel();
+    if (line_sought_.has_value() != was_seeking) emit seeksItsLineChanged();
+}
+
 void RowWindowModel::OnSourceReset() {
+    // A window that seeks its line is empty until the view says where it is.
     first_row_ = follows_end_ ? FirstRowAtEnd() : 0;
-    rows_ = std::min(window_rows_, source_.rowCount() - first_row_);
+    rows_ = line_sought_ ? 0 : std::min(window_rows_, source_.rowCount() - first_row_);
+    first_line_.reset();
     endResetModel();
 
     emit firstRowChanged();
     emit sourceRowsChanged();
+
+    SeekTheLine();
+}
+
+bool RowWindowModel::seeksItsLine() const { return line_sought_.has_value(); }
+
+void RowWindowModel::ShowFromLine(const LineOfStream& line) {
+    const bool was_seeking = line_sought_.has_value();
+    SetFollowsEnd(false);
+    line_sought_ = line;
+
+    // Empty until the line is found, as after a view starts over.
+    if (rows_ > 0) {
+        beginRemoveRows(QModelIndex(), 0, rows_ - 1);
+        rows_ = 0;
+        endRemoveRows();
+    }
+    if (!was_seeking) emit seeksItsLineChanged();
+
+    SeekTheLine();
+}
+
+std::optional<LineOfStream> RowWindowModel::FirstLine() const { return first_line_; }
+
+void RowWindowModel::NoteTheFirstLine() {
+    if (rows_ == 0) return;
+
+    const QModelIndex first = source_.index(first_row_, 0);
+    if (!first.data(ViewListModel::HereRole).toBool()) return;
+
+    first_line_ = LineOfStream{first.data(ViewListModel::StreamRole).toUInt(), first.data(ViewListModel::LineRole).toULongLong()};
+}
+
+void RowWindowModel::SeekTheLine() {
+    if (!line_sought_) return;
+
+    const std::optional<RowOfLine> where = source_.RowOf(*line_sought_);
+
+    // A view that has everything and still does not say where the line is
+    // has no such line any more: the window is at the view's start.
+    const bool is_nowhere = !where && source_.caughtUp();
+    if (!where && !is_nowhere) return;
+
+    const int row = where ? static_cast<int>(where->row) : 0;
+    line_sought_.reset();
+    Place(row);
+
+    emit firstRowChanged();
+    emit seeksItsLineChanged();
+}
+
+void RowWindowModel::StopSeeking() {
+    if (!line_sought_) return;
+
+    line_sought_.reset();
+    emit seeksItsLineChanged();
 }
 
 void RowWindowModel::OnSourceDataChanged(const QModelIndex& first, const QModelIndex& last) {
     const int first_in_window = std::max(first.row() - first_row_, 0);
     const int last_in_window = std::min(last.row() - first_row_, rows_ - 1);
     if (first_in_window > last_in_window) return;
+
+    if (first_in_window == 0) NoteTheFirstLine();
 
     emit dataChanged(index(first_in_window), index(last_in_window));
 }

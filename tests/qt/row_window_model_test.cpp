@@ -315,7 +315,7 @@ TEST_CASE("a window told to follow the end goes there") {
     CHECK_FALSE(windowed.window.followsEnd());
 }
 
-TEST_CASE("a source that is reset resets its window, to the end when it follows and to the start when not") {
+TEST_CASE("a source that is reset leaves a window that follows at the end, and one that does not on its line") {
     Windowed windowed;
     windowed.window.setWindowRows(2);
     windowed.local.far.sources[0]->Append("I one\nE two\nI three\nE four\nE five\n");
@@ -326,16 +326,104 @@ TEST_CASE("a source that is reset resets its window, to the end when it follows 
     const int rows_when_emptied = windowed.window.rowCount();
     windowed.local.TickToTheEnd();
     const std::vector<std::string> following = windowed.Texts();
-    windowed.window.setFirstRow(0);
+
+    // On "E four", and not following: every line is shown again, and the
+    // window is still on "E four", which is another row now.
+    windowed.window.setFirstRow(1);
+    windowed.window.setFollowsEnd(false);
+    REQUIRE(windowed.Texts() == Lines{"E four", "E five"});
     windowed.local.model->SetFilter(Filter{});
+    const int rows_while_seeking = windowed.window.rowCount();
+    const bool seeks = windowed.window.seeksItsLine();
     windowed.local.TickToTheEnd();
 
     CHECK(sent.resets == 2);
     CHECK(rows_when_emptied == 0);
     CHECK(following == Lines{"E four", "E five"});
-    // It was not following: the new view is shown from its start.
-    CHECK(windowed.Texts() == Lines{"I one", "E two"});
+    CHECK(rows_while_seeking == 0);
+    CHECK(seeks);
+    CHECK_FALSE(windowed.window.seeksItsLine());
+    CHECK(windowed.Texts() == Lines{"E four", "E five"});
+    CHECK(windowed.window.firstRow() == 3);
+    CHECK_FALSE(windowed.window.followsEnd());
+}
+
+TEST_CASE("a window whose line the new view leaves out goes to the row after where it would be") {
+    Windowed windowed;
+    windowed.window.setWindowRows(2);
+    windowed.local.far.sources[0]->Append("I one\nE two\nI three\nI four\nE five\nI six\n");
+    windowed.local.TickToTheEnd();
+    windowed.window.setFirstRow(2);
+    REQUIRE(windowed.Texts() == Lines{"I three", "I four"});
+
+    windowed.local.model->SetFilter(OnlyErrors());
+    windowed.local.TickToTheEnd();
+
+    // "I three" is not an error; the error after it is "E five", the last.
     CHECK(windowed.window.firstRow() == 0);
+    CHECK(windowed.Texts() == Lines{"E two", "E five"});
+    CHECK_FALSE(windowed.window.seeksItsLine());
+}
+
+TEST_CASE("a window is put on a line somebody kept, once the view says where the line is") {
+    Windowed windowed;
+    windowed.window.setWindowRows(2);
+    windowed.local.far.sources[0]->Append("I one\nE two\nI three\nE four\nE five\n");
+    windowed.local.TickToTheEnd();
+    REQUIRE(windowed.window.followsEnd());
+
+    windowed.window.ShowFromLine(taildex::LineOfStream{0, 1});
+    windowed.local.TickToTheEnd();
+
+    CHECK(windowed.Texts() == Lines{"E two", "I three"});
+    CHECK(windowed.window.firstRow() == 1);
+    CHECK_FALSE(windowed.window.followsEnd());
+    CHECK_FALSE(windowed.window.seeksItsLine());
+    REQUIRE(windowed.window.FirstLine().has_value());
+    CHECK(*windowed.window.FirstLine() == taildex::LineOfStream{0, 1});
+}
+
+TEST_CASE("a window that seeks its line stops when it is moved or told to follow the end") {
+    // A view somewhere else, which has not said where the line is.
+    Remote remote;
+    RowWindowModel window(remote.model);
+    const QAbstractItemModelTester tester(&window, QAbstractItemModelTester::FailureReportingMode::Fatal);
+    window.setWindowRows(4);
+    remote.model.Accept(AnswerOf(AskedId(remote.model), 5, 0, 300, {}));
+
+    window.ShowFromLine(taildex::LineOfStream{0, 99});
+    const bool seeks = window.seeksItsLine();
+    const int rows_while_seeking = window.rowCount();
+    window.setFollowsEnd(true);
+    const int first_when_following = window.firstRow();
+    const bool seeks_when_following = window.seeksItsLine();
+
+    window.ShowFromLine(taildex::LineOfStream{0, 99});
+    window.scrollBy(-10);
+
+    CHECK(seeks);
+    CHECK(rows_while_seeking == 0);
+    CHECK_FALSE(seeks_when_following);
+    CHECK(first_when_following == 296);
+    CHECK_FALSE(window.seeksItsLine());
+    CHECK(window.rowCount() == 4);
+    CHECK_FALSE(window.followsEnd());
+}
+
+TEST_CASE("a window whose line is nowhere in a view that has everything is at the view's start") {
+    Windowed windowed;
+    windowed.window.setWindowRows(2);
+    windowed.local.far.sources[0]->Append("I one\nE two\nI three\n");
+    windowed.local.TickToTheEnd();
+
+    windowed.window.ShowFromLine(taildex::LineOfStream{0, 99});
+    windowed.local.TickToTheEnd();
+    // One more round: the view said it has everything, and still no line.
+    windowed.local.views.Tick();
+
+    CHECK_FALSE(windowed.window.seeksItsLine());
+    CHECK(windowed.window.firstRow() == 0);
+    CHECK(windowed.Texts() == Lines{"I one", "E two"});
 }
 
 TEST_CASE("a row of the source that changes is said to have changed where it is in the window") {
@@ -436,6 +524,11 @@ TEST_CASE("a window stays right through anything that happens to it and to its s
         const int source_rows = windowed.local.model->rowCount();
         const int first_row = windowed.window.firstRow();
         REQUIRE(first_row >= 0);
+        // ...unless it is waiting to hear where its line is: then it has none.
+        if (windowed.window.seeksItsLine()) {
+            REQUIRE(windowed.window.rowCount() == 0);
+            continue;
+        }
         REQUIRE(windowed.window.rowCount() == std::min(windowed.window.windowRows(), source_rows - first_row));
         if (windowed.window.followsEnd()) REQUIRE(first_row == std::max(0, source_rows - windowed.window.windowRows()));
     }

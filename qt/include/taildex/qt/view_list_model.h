@@ -119,6 +119,13 @@ class ViewListModel final : public QAbstractListModel {
     [[nodiscard]] std::uint64_t ViewRow(int model_row) const;
     [[nodiscard]] std::optional<RecordRows> RecordOf(int model_row);
 
+    // Where a line of a stream is among the model's rows, as last heard:
+    // its row, or when the view leaves it out the row after where it would
+    // be, which may be one past the model's last. Nothing until it is heard,
+    // and while the view has not come to the line; heard() says when to ask
+    // again. One line at a time, as the mirror has it.
+    [[nodiscard]] std::optional<RowOfLine> RowOf(const LineOfStream& line);
+
     // The session's counts and streams as last heard; reading them asks for
     // them again. heard() says when to read again.
     [[nodiscard]] std::optional<Counts> CountsSoFar();

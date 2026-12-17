@@ -469,8 +469,15 @@ What to know when you make it yours:
   not have, and, when the view is in another process, until the answer has
   come.
 - **After `SetFilter()`** the model is empty until the next tick and then
-  holds what passes. The window is at the end of it when it follows the end,
-  and at its first row when it does not. A filter that lets through no more
+  holds what passes. The window is at the end of it when it follows the end.
+  When it does not, it stays on the line its first row was: it has no rows
+  and `seeksItsLine` is true until the view says where that line is now,
+  and then it is there, or at the row after where the line would be when
+  the filter leaves it out. `ShowFromLine(line)` puts a window on a line
+  you kept the same way, and `FirstLine()` is the line to keep.
+  `ViewListModel::RowOf(line)` is the question itself: a
+  `std::optional<taildex::RowOfLine>`, `row` and `is_in_view`, empty until
+  the view has come to the line. A filter that lets through no more
   than the one before, as a word with one more letter typed does, is filled
   from what that one let through and not from the whole log: over a day of
   the flood, 0.01 s in place of 0.7 s once the word is rare.

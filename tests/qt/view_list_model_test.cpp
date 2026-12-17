@@ -935,6 +935,27 @@ TEST_CASE("a model says when it has heard an answer") {
     CHECK(heard == 2);
 }
 
+TEST_CASE("where a line is among the model's rows is given once heard, in the model's rows") {
+    Local local;
+    local.far.sources[0]->Append("I one\nE two\nI three\nE four\n");
+    local.TickToTheEnd();
+    local.model->SetFilter(OnlyErrors());
+    local.TickToTheEnd();
+
+    const std::optional<taildex::RowOfLine> in_view = local.model->RowOf(taildex::LineOfStream{0, 3});
+    const std::optional<taildex::RowOfLine> left_out = local.model->RowOf(taildex::LineOfStream{0, 2});
+    const std::optional<taildex::RowOfLine> no_such_line = local.model->RowOf(taildex::LineOfStream{0, 40});
+
+    REQUIRE(in_view.has_value());
+    CHECK(in_view->row == 1);
+    CHECK(in_view->is_in_view);
+    // "I three" is left out: the error after it is where to look.
+    REQUIRE(left_out.has_value());
+    CHECK(left_out->row == 1);
+    CHECK_FALSE(left_out->is_in_view);
+    CHECK_FALSE(no_such_line.has_value());
+}
+
 TEST_CASE("the record of a model row is given in the model's rows") {
     Remote remote;
     remote.model.Accept(AnswerOf(AskedId(remote.model), 5, 4, 12, {}));

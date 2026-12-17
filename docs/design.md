@@ -623,6 +623,19 @@ inserted or removed except at its end, when the view has fewer rows than
 fit. What is given up is the list's own pixel-smooth and flicked scrolling:
 a window moves by whole rows.
 
+**A window stays on its line when the view starts over.** After another
+filter every row number means another row, and a window left at the number
+it had, or put back at the view's start, shows somebody a part of the log
+they were not reading. A window that follows the end goes on following it.
+One that does not remembers which line its first row was, asks the view
+where that line is now, and goes there, or to the row after where it would
+be when the new view leaves it out. Until the view answers, which for a
+view that is filling is when it has come as far as the line, the window has
+no rows and says it is seeking: rows of some other part of the view are not
+shown meanwhile. The same is offered to whoever kept a line while there was
+no window, a page that was closed and is opened again. A view that has
+everything and has no such line leaves the window at its start.
+
 **More rows than Qt can count.** Qt counts rows in an `int`. A view with more
 rows than that is shown up to its first 2,147,483,647, and the model says how
 many the view has.
