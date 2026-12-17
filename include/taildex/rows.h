@@ -90,6 +90,26 @@ struct RecordRows {
     std::uint64_t row_count = 0;
 };
 
+// A line of a stream, by their numbers: what a row is whatever view it is in,
+// and whatever generation the view is at.
+struct LineOfStream {
+    StreamId stream = 0;
+    std::uint64_t line = 0;
+};
+
+inline bool operator==(const LineOfStream& a, const LineOfStream& b) { return a.stream == b.stream && a.line == b.line; }
+
+// Where a line of a stream is in a view.
+struct RowOfLine {
+    // The row the line is, when it is in the view. When it is not (a filter
+    // leaves its record out), the first row that comes after where it would
+    // be, which is the view's end when none does. So whoever was looking at
+    // the line, and now looks at a view without it, has the nearest place to
+    // look at instead.
+    std::uint64_t row = 0;
+    bool is_in_view = false;
+};
+
 // How many records are in a session's view. A record is counted when its
 // first line becomes a row, whatever any filter makes of it.
 struct Counts {
@@ -111,14 +131,29 @@ struct StreamState {
     bool caught_up = false;
 };
 
+// How Filter::stream_names is read. The numbers are fixed: a filter crosses a
+// wire (exchange.h).
+enum class StreamNames {
+    // The streams of these names are left out, and every other is shown.
+    kLeftOut = 0,
+    // Only the streams of these names are shown. With no name, none is.
+    kOnly = 1,
+};
+
 // Which records a view shows. It is applied to a record as a whole: every
 // row of the record is in the view or none is. The conditions must all hold;
 // view.h says exactly how each is decided.
 struct Filter {
     // Which levels are let through, by Level. All, unless told.
     std::array<bool, kLevelCount> levels = {true, true, true, true, true, true, true};
-    // The streams left out. A stream added later is let through.
+    // The streams left out, by number. A stream added later is let through.
     std::vector<StreamId> streams_left_out;
+    // Streams chosen by name, the way `names_are` says. A name is every
+    // stream that has it, one added later included: whoever shows "these and
+    // no others" need not hear of a stream before it can be left out, and a
+    // writer that starts again under its name is shown where its name is.
+    StreamNames names_are = StreamNames::kLeftOut;
+    std::vector<std::string> stream_names;
     // The words that must all be in a record's text. None lets every record
     // through; an empty word is in every text.
     std::vector<std::string> words;
@@ -155,8 +190,9 @@ struct FilterProblem {
 }
 
 inline bool operator==(const Filter& a, const Filter& b) {
-    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.words == b.words &&
-           a.matcher == b.matcher && a.matcher_argument == b.matcher_argument;
+    return a.levels == b.levels && a.streams_left_out == b.streams_left_out && a.names_are == b.names_are &&
+           a.stream_names == b.stream_names && a.words == b.words && a.matcher == b.matcher &&
+           a.matcher_argument == b.matcher_argument;
 }
 
 inline bool operator!=(const Filter& a, const Filter& b) { return !(a == b); }

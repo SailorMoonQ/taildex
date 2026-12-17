@@ -882,6 +882,114 @@ TEST_CASE("the record a row is in is asked for when it is read, and given once h
     CHECK_FALSE(of_a_gone_generation.has_value());
 }
 
+TEST_CASE("the row a line is, is asked for when it is read, given once heard, and asked again after another filter") {
+    Ends ends;
+    ends.Write("I one\nE two\n  under two\nI three\nE four\n");
+    ends.Settle();
+    const taildex::LineOfStream line{0, 4};
+    const std::uint64_t generation = ends.mirror.State().generation;
+
+    const std::optional<taildex::RowOfLine> before = ends.mirror.RowOf(generation, line);
+    const std::optional<Question> question = ends.mirror.TakeQuestion();
+    REQUIRE(question.has_value());
+    ends.mirror.Accept(ends.responder.Reply(*question));
+    const std::optional<taildex::RowOfLine> after = ends.mirror.RowOf(generation, line);
+    const std::optional<taildex::RowOfLine> of_another_line = ends.mirror.RowOf(generation, taildex::LineOfStream{0, 3});
+    const std::optional<taildex::RowOfLine> of_a_gone_generation = ends.mirror.RowOf(generation + 1, line);
+
+    // Another filter is another view: the line is somewhere else in it, and
+    // what was heard of the view before says nothing of where.
+    ends.mirror.SetFilter(OnlyErrors());
+    const std::uint64_t filtered = ends.mirror.State().generation;
+    const std::optional<taildex::RowOfLine> at_once = ends.mirror.RowOf(filtered, line);
+    ends.Settle();
+    (void)ends.mirror.RowOf(filtered, line);
+    ends.Settle();
+    const std::optional<taildex::RowOfLine> in_the_filtered = ends.mirror.RowOf(filtered, line);
+
+    CHECK_FALSE(before.has_value());
+    CHECK(LookIn(*question).row_of == line);
+    REQUIRE(after.has_value());
+    CHECK(after->row == 4);
+    CHECK(after->is_in_view);
+    CHECK_FALSE(of_another_line.has_value());
+    CHECK_FALSE(of_a_gone_generation.has_value());
+    CHECK_FALSE(at_once.has_value());
+    REQUIRE(in_the_filtered.has_value());
+    // Of "E two", the line under it and "E four", it is the third.
+    CHECK(in_the_filtered->row == 2);
+    CHECK(in_the_filtered->is_in_view);
+}
+
+TEST_CASE("a line that was found is asked about again only when it is read again") {
+    Ends ends;
+    ends.Write("I one\nE two\n");
+    ends.Settle();
+    const taildex::LineOfStream line{0, 1};
+    const std::uint64_t generation = ends.mirror.State().generation;
+    (void)ends.mirror.RowOf(generation, line);
+    ends.Exchange();
+
+    const std::optional<Question> without = ends.mirror.TakeQuestion();
+    REQUIRE(without.has_value());
+    ends.mirror.Accept(ends.responder.Reply(*without));
+    (void)ends.mirror.RowOf(generation, line);
+    const std::optional<Question> with = ends.mirror.TakeQuestion();
+
+    CHECK_FALSE(LookIn(*without).row_of.has_value());
+    REQUIRE(with.has_value());
+    CHECK(LookIn(*with).row_of == line);
+}
+
+TEST_CASE("a line the far view has not come to is asked about until it has") {
+    ViewMirror mirror(kAsker, SmallOptions());
+    mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 10)));
+    const taildex::LineOfStream line{0, 50};
+    (void)mirror.RowOf(1, line);
+
+    // Answered without the line: the view has not looked that far.
+    const Question first = *mirror.TakeQuestion();
+    mirror.Accept(AnswerTo(first.id, SeenOf(5, 10)));
+    const Question second = *mirror.TakeQuestion();
+    Seen seen = SeenOf(5, 60);
+    seen.line = taildex::LineFound{line, taildex::RowOfLine{50, true}};
+    mirror.Accept(AnswerTo(second.id, seen));
+    const Question third = *mirror.TakeQuestion();
+
+    CHECK(LookIn(first).row_of == line);
+    CHECK(LookIn(second).row_of == line);
+    CHECK_FALSE(LookIn(third).row_of.has_value());
+    REQUIRE(mirror.RowOf(1, line).has_value());
+    CHECK(mirror.RowOf(1, line)->row == 50);
+}
+
+TEST_CASE("a line that was not asked about, and a row past the view's end, are not taken") {
+    ViewMirror mirror(kAsker, SmallOptions());
+    mirror.Accept(AnswerTo(Ask(mirror), SeenOf(5, 10)));
+    const taildex::LineOfStream line{0, 3};
+    (void)mirror.RowOf(1, line);
+
+    Seen of_another_line = SeenOf(5, 10);
+    of_another_line.line = taildex::LineFound{taildex::LineOfStream{1, 3}, taildex::RowOfLine{3, true}};
+    mirror.Accept(AnswerTo(Ask(mirror), of_another_line));
+    const std::optional<taildex::RowOfLine> after_another = mirror.RowOf(1, line);
+
+    Seen past_the_end = SeenOf(5, 10);
+    past_the_end.line = taildex::LineFound{line, taildex::RowOfLine{11, true}};
+    mirror.Accept(AnswerTo(Ask(mirror), past_the_end));
+    const std::optional<taildex::RowOfLine> after_past_the_end = mirror.RowOf(1, line);
+
+    // The end itself is where a line left out after every row is.
+    Seen at_the_end = SeenOf(5, 10);
+    at_the_end.line = taildex::LineFound{line, taildex::RowOfLine{10, false}};
+    mirror.Accept(AnswerTo(Ask(mirror), at_the_end));
+
+    CHECK_FALSE(after_another.has_value());
+    CHECK_FALSE(after_past_the_end.has_value());
+    REQUIRE(mirror.RowOf(1, line).has_value());
+    CHECK(mirror.RowOf(1, line)->row == 10);
+}
+
 TEST_CASE("a record is asked about once for each time it is read") {
     Ends ends;
     ends.Write("I one\nE two\n  under two\n");

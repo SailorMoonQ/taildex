@@ -83,9 +83,25 @@ Filter WithMatcher(std::string name, std::string argument) {
     return filter;
 }
 
+// The two streams' names, which a filter may choose by.
+constexpr std::array<const char*, 2> kStreamNames = {"first", "second"};
+
+Filter OnlyTheSecondByName() {
+    Filter filter;
+    filter.names_are = taildex::StreamNames::kOnly;
+    filter.stream_names = {kStreamNames[1]};
+    return filter;
+}
+
+Filter ErrorsNotOfTheFirstByName() {
+    Filter filter = OnlyErrors();
+    filter.stream_names = {kStreamNames[0]};
+    return filter;
+}
+
 // The filters in play. The last two cannot be applied: a matcher nobody gave
 // the session, and an argument its matcher does not take.
-constexpr std::size_t kFilterCount = 8;
+constexpr std::size_t kFilterCount = 10;
 
 std::array<Filter, kFilterCount> Filters() {
     return {
@@ -93,6 +109,8 @@ std::array<Filter, kFilterCount> Filters() {
         OnlyErrors(),
         WithAlpha(),
         ErrorsOfTheFirstStream(),
+        OnlyTheSecondByName(),
+        ErrorsNotOfTheFirstByName(),
         WithMatcher("has", "alpha"),
         WithMatcher("lines", "2"),
         WithMatcher("nobody gave this", "x"),
@@ -137,12 +155,12 @@ class ExchangeRun {
           responder_(session_, FarOptions()),
           wire_(responder_),
           mirror_(std::make_unique<ViewMirror>(kAsker, NearOptions())) {
-        for (MemorySource*& source : sources_) {
+        for (std::size_t stream = 0; stream < sources_.size(); ++stream) {
             StreamOptions options;
             options.format = std::make_shared<LetterLevels>();
             auto owned = std::make_unique<MemorySource>("");
-            source = owned.get();
-            session_.AddStream("stream", std::move(owned), std::move(options));
+            sources_[stream] = owned.get();
+            session_.AddStream(kStreamNames[stream], std::move(owned), std::move(options));
         }
 
         AddTestMatchers(session_);
@@ -303,7 +321,29 @@ class ExchangeRun {
             return;
         }
 
+        // Now and then, where a line is instead of what a row says.
+        if (max_rows == 78) return AskWhereALineIs(taildex::LineOfStream{static_cast<taildex::StreamId>(first_row % 2), first_row / 2});
+
         CheckRows(mirror_->Rows(state.generation, first_row, max_rows), first_row, max_rows);
+    }
+
+    // What the mirror says of where a line is must be so of the rows it
+    // holds: a line it places in the view is the line of the row it names,
+    // and no place is past the view's end.
+    void AskWhereALineIs(const taildex::LineOfStream& line) {
+        const ViewState state = mirror_->State();
+        const std::optional<taildex::RowOfLine> where = mirror_->RowOf(state.generation, line);
+        if (!where) return;
+
+        if (where->row > state.end_row) return Fail("a line was placed past the view's end");
+        if (!where->is_in_view) return;
+        if (where->row >= state.end_row) return Fail("a line said to be in the view was placed at its end");
+
+        const RowsHere here = mirror_->Rows(state.generation, where->row, 1);
+        if (here.rows.empty() || !here.rows.front()) return;
+
+        const Row& row = *here.rows.front();
+        if (row.stream != line.stream || row.line != line.line) Fail("a line was placed at the row of another line");
     }
 
     void CheckRows(const RowsHere& here, std::uint64_t first_row, std::size_t max_rows) {

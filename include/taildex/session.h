@@ -124,6 +124,10 @@ class Session {
     // the view has no such row.
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
 
+    // The row a line of a stream is. Nothing when `generation` is not the
+    // view's, there is no such stream, or the line is not a row yet.
+    [[nodiscard]] std::optional<RowOfLine> RowOf(std::uint64_t generation, const LineOfStream& line) const;
+
     [[nodiscard]] std::vector<StreamState> Streams() const;
 
     [[nodiscard]] Counts CountsSoFar() const;

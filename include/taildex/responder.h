@@ -62,6 +62,8 @@ struct ResponderOptions {
     std::size_t max_filter_words = 32;
     std::size_t max_filter_word_bytes = 1024;
     std::size_t max_filter_streams = 4096;
+    std::size_t max_filter_stream_names = 4096;
+    std::size_t max_filter_stream_name_bytes = 1024;
     std::size_t max_matcher_name_bytes = 64;
     std::size_t max_matcher_argument_bytes = 4096;
 

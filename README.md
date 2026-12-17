@@ -103,12 +103,16 @@ Leave `TAILDEX_BUILD_QT` out and nothing of taildex needs Qt.
   `kNone` 0 (the record names no level), `kTrace` 1, `kDebug` 2, `kInfo` 3,
   `kWarn` 4, `kError` 5, `kFatal` 6 (which is also what a logger's
   "critical" is).
-- A **filter** (`taildex::Filter`) has four parts, and a record must pass
+- A **filter** (`taildex::Filter`) has five parts, and a record must pass
   all of them. `levels` is a `std::array<bool, 7>` by level number, all true
   unless told: `LevelsFrom(Level::kWarn)` is warnings and worse, and
   `levels.fill(false)` followed by `levels[LevelIndex(Level::kError)] = true`
   is errors alone. `streams_left_out` lists streams by the number
-  `AddStream()` gave them. `words` must each be somewhere in the record's
+  `AddStream()` gave them. `stream_names` chooses streams by the name they
+  were added under, every stream of a name and ones added later too: with
+  `names_are` at `StreamNames::kLeftOut`, which it is unless told, those
+  names are left out, and at `StreamNames::kOnly` only those names are
+  shown, which with no name at all is nothing. `words` must each be somewhere in the record's
   text: plain substrings of the whole line, its timestamp and name included,
   with the case of ASCII letters ignored. Cutting what somebody typed into
   words is yours. `matcher` names a rule of your own, with one string of
@@ -620,6 +624,12 @@ More of what a session and a view answer, all by row number:
   the record a row is in, on a session and on a view alike.
 - `RecordRows` is `first_row` and `row_count`; `RecordOf()` gives an empty
   `std::optional` for a generation that is over or a row the view lacks.
+- `RowOf(generation, LineOfStream{stream, line})` gives where a line is: a
+  `RowOfLine`, whose `row` is the line's row when `is_in_view`, and
+  otherwise the first row after where the line would be. It is empty for a
+  line that is not a row, and on a view for one it has not looked as far as
+  yet. A line is the same line under every filter, so this is how to find
+  in one view what you were looking at in another.
 - `Row` carries what the model's roles do: `text`, `level`, `starts_record`,
   `time_nanos` (a `std::optional`), `name`, `message_offset` (in bytes of
   `text`), `stream`, `line`, `cut`, `error`.
@@ -735,8 +745,8 @@ int main(int argc, char** argv) {
 ```
 
 A mirror is a view for whoever looks: `SetFilter()`, `State()`, `Rows()`
-(which gives a `taildex::RowsHere`), `RecordOf()`, `CountsSoFar()` and
-`Streams()`, none of which waits.
+(which gives a `taildex::RowsHere`), `RecordOf()`, `RowOf()`,
+`CountsSoFar()` and `Streams()`, none of which waits.
 
 What a responder will do for one question is bounded: how many views it
 holds, how large a filter and an answer may be. `ResponderOptions` has the

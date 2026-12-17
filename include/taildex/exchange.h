@@ -85,8 +85,9 @@
 // THE NUMBER OF THE PROTOCOL is in every Question and Answer. The two ends
 // may be different versions of taildex. A responder refuses a question of a
 // protocol it does not speak, and a mirror takes nothing from an answer of
-// one. This is protocol 2; protocol 1 had no matcher in a filter and no
-// detail in a refusal, and is not spoken any more.
+// one. This is protocol 3. Protocol 2 had no streams chosen by name in a
+// filter and no question about where a line is; protocol 1 had no matcher in
+// a filter and no detail in a refusal. Neither is spoken any more.
 //
 // WHAT A PROTOCOL FIXES is what the two ends must agree on to understand
 // each other: which fields a Question and an Answer have and what each
@@ -106,7 +107,7 @@
 
 namespace taildex {
 
-inline constexpr std::uint32_t kProtocol = 2;
+inline constexpr std::uint32_t kProtocol = 3;
 
 using AskerId = std::uint64_t;
 
@@ -143,6 +144,11 @@ struct Look {
     std::uint64_t rows_at_end_from = 0;
     // A row whose record it wants the extent of.
     std::optional<std::uint64_t> record_of;
+    // A line it wants the row of, in the view as it is when the question is
+    // answered. Not a number of any generation: a line is the same line
+    // whatever the filter, which is what lets an asker find again, in a view
+    // that started over, the line it was looking at.
+    std::optional<LineOfStream> row_of;
 
     Wanted counts = Wanted::kNo;
     Wanted streams = Wanted::kNo;
@@ -165,6 +171,12 @@ struct RecordFound {
     RecordRows record;
 };
 
+// Where a line is among the view's rows.
+struct LineFound {
+    LineOfStream line;
+    RowOfLine where;
+};
+
 // The answer to a Look.
 struct Seen {
     AskerId asker = 0;
@@ -178,6 +190,9 @@ struct Seen {
     std::vector<Row> rows;
     // Absent when the row asked about is not in the view.
     std::optional<RecordFound> record;
+    // A row of state.generation. Absent when the view has not come to the
+    // line asked about, which a view that is still filling may yet.
+    std::optional<LineFound> line;
     std::optional<Counts> counts;
     std::optional<std::vector<StreamState>> streams;
 };
@@ -192,8 +207,9 @@ enum class Refusal {
     kUnknownProtocol = 0,
     // The responder holds as many views as it may, and this asker has none.
     kTooManyViews = 1,
-    // The filter has more words or streams, or a longer word, matcher name
-    // or matcher argument, than the responder takes.
+    // The filter has more words, streams or stream names, or a longer word,
+    // stream name, matcher name or matcher argument, than the responder
+    // takes.
     kFilterTooLarge = 2,
     // The filter names a matcher the session was not given.
     kUnknownMatcher = 3,

@@ -161,6 +161,23 @@ std::optional<RecordRows> ViewMirror::RecordOf(std::uint64_t generation, std::ui
     return held();
 }
 
+std::optional<RowOfLine> ViewMirror::RowOf(std::uint64_t generation, const LineOfStream& line) {
+    if (generation != state_.generation) return std::nullopt;
+
+    const auto held = [this, &line]() -> std::optional<RowOfLine> {
+        if (!line_ || !(line_->line == line)) return std::nullopt;
+
+        return line_->where;
+    };
+
+    // What was heard about another line is not about this one.
+    if (line_wanted_ && !(*line_wanted_ == line)) line_.reset();
+    line_wanted_ = line;
+    if (!held() && answer_now_) AskNow();
+
+    return held();
+}
+
 std::optional<Counts> ViewMirror::CountsSoFar() {
     counts_wanted_ = true;
     if (!counts_ && answer_now_) AskNow();
@@ -271,6 +288,8 @@ void ViewMirror::StartOver() {
     blocks_.clear();
     record_.reset();
     record_wanted_.reset();
+    line_.reset();
+    line_wanted_.reset();
     far_generation_ = 0;
     reads_the_end_ = true;
     read_since_asked_ = ReadSinceAsked::kNothing;
@@ -368,6 +387,7 @@ Question ViewMirror::Ask() {
     look.rows_at_end = reads_the_end_ ? options_.rows_at_end : 0;
     look.rows_at_end_from = HoldsTheEnd() ? state_.end_row : 0;
     look.record_of = record_wanted_;
+    look.row_of = line_wanted_;
     look.counts = counts_wanted_ ? Wanted::kYes : Wanted::kNo;
     look.streams = streams_wanted_ ? Wanted::kYes : Wanted::kNo;
 
@@ -375,7 +395,7 @@ Question ViewMirror::Ask() {
     question.id = ++last_id_;
     question.what = std::move(look);
 
-    asked_ = Asked{question.id, round_, record_wanted_};
+    asked_ = Asked{question.id, round_, record_wanted_, line_wanted_};
     return question;
 }
 
@@ -453,6 +473,12 @@ Accepted ViewMirror::TakeSeen(const Seen& seen, const std::optional<Asked>& answ
     if (seen.record) TakeRecord(*seen.record);
     if (answered && answered->record_of == record_wanted_) record_wanted_.reset();
 
+    // A line the view has not come to is asked about again; one that was
+    // found is not, until somebody asks.
+    if (seen.line) TakeLine(*seen.line);
+    const bool is_found = line_ && line_wanted_ && line_->line == *line_wanted_;
+    if (answered && is_found) line_wanted_.reset();
+
     if (seen.counts) TakeCounts(*seen.counts, is_asked);
     if (seen.streams && is_asked) TakeStreams(*seen.streams);
 
@@ -514,6 +540,15 @@ void ViewMirror::TakeRecord(const RecordFound& found) {
 
     record_ = found;
     record_->record.row_count = std::min(record.row_count, state_.end_row - record.first_row);
+}
+
+void ViewMirror::TakeLine(const LineFound& found) {
+    // Only of the line being asked about, and no further than a view ends.
+    const bool is_wanted = line_wanted_ && found.line == *line_wanted_;
+    const bool is_the_one_held = line_ && found.line == line_->line;
+    if ((!is_wanted && !is_the_one_held) || found.where.row > state_.end_row) return;
+
+    line_ = found;
 }
 
 void ViewMirror::TakeCounts(const Counts& counts, bool is_asked) {

@@ -228,6 +228,13 @@ Answer Responder::ReplyTo(const Look& look) {
         if (record) seen.record = RecordFound{*look.record_of, *record};
     }
 
+    // A line is the same line in every generation, so this one is answered
+    // whatever generation the asker knew.
+    if (look.row_of) {
+        const std::optional<RowOfLine> where = held->view.RowOf(seen.state.generation, *look.row_of);
+        if (where) seen.line = LineFound{*look.row_of, *where};
+    }
+
     if (look.counts == Wanted::kYes) seen.counts = session_.CountsSoFar();
     if (look.streams == Wanted::kYes) seen.streams = session_.Streams();
 
@@ -256,8 +263,14 @@ bool Responder::IsAnotherFilter(const Look& look, const Held& held) {
 bool Responder::FilterIsTooLarge(const Filter& filter) const {
     if (filter.words.size() > options_.max_filter_words) return true;
     if (filter.streams_left_out.size() > options_.max_filter_streams) return true;
+    if (filter.stream_names.size() > options_.max_filter_stream_names) return true;
     if (filter.matcher.size() > options_.max_matcher_name_bytes) return true;
     if (filter.matcher_argument.size() > options_.max_matcher_argument_bytes) return true;
+
+    const bool has_a_long_name = std::any_of(filter.stream_names.begin(), filter.stream_names.end(), [this](const std::string& name) {
+        return name.size() > options_.max_filter_stream_name_bytes;
+    });
+    if (has_a_long_name) return true;
 
     return std::any_of(filter.words.begin(), filter.words.end(), [this](const std::string& word) {
         return word.size() > options_.max_filter_word_bytes;

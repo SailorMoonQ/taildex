@@ -31,6 +31,10 @@
 //   levels             Filter::levels[level of the record] is true.
 //   streams_left_out   The record's stream is not in the list. Streams not in
 //                      the list are shown, including ones added afterwards.
+//   stream_names       The name of the record's stream is not among them
+//                      (StreamNames::kLeftOut), or is (kOnly). Decided of a
+//                      stream when its first record is looked at, so one
+//                      added afterwards is shown or not by its name.
 //   words              Each entry occurs in the text of at least one row of
 //                      the record. Text means what ReadRows() returns. An
 //                      entry is matched literally; the comparison ignores
@@ -85,8 +89,8 @@ class View {
     // Another filter: a new generation, filled again from the front.
     //
     // When the filter lets through nothing the one before did not (fewer
-    // levels, more streams left out, more words or longer ones, a matcher
-    // where there was none), the rows that one left out are not looked at
+    // levels, more streams left out, fewer names shown or more left out, more
+    // words or longer ones, a matcher where there was none), the rows that one left out are not looked at
     // again, as far as it had looked. So a word typed a letter at a time is
     // each time filled from what the letter before left, which is soon
     // little. The view is the one a view made new with the filter would be.
@@ -104,6 +108,14 @@ class View {
 
     // As Session::RecordOf, of this view's rows.
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
+
+    // Where a line of a stream is among this view's rows: its row, or when
+    // the filter leaves it out the first row after where it would be
+    // (rows.h). Nothing when `generation` is not the view's, when the session
+    // has not made the line a row, and when the view has not looked as far as
+    // the line yet: whoever asks while a view fills asks again. It costs a
+    // look-up in what the view already keeps of its rows and no more memory.
+    [[nodiscard]] std::optional<RowOfLine> RowOf(std::uint64_t generation, const LineOfStream& line) const;
 
     // The bytes the view holds on the heap, by its own count.
     [[nodiscard]] std::size_t MemoryBytes() const;

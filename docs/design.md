@@ -281,10 +281,34 @@ give the view a new generation and empty it. Generation numbers come from the
 session, which never repeats one, and the session says how far they have got
 so that a session replacing it can start higher.
 
+**Streams are chosen by number or by name.** A filter lists streams to leave
+out by the number the session gave them, and it may choose by name as well:
+leave out the streams of some names, or show only the streams of some names.
+A stream's number is known only once the session has it, so a list of
+numbers can leave out no stream it was made before, and a view that is to
+show "these and no others" would let every later stream in until somebody
+made its filter again, which starts the view over. A name is known before
+the stream is: it is every stream that has it, one added later included, and
+a writer that starts again under its name stays where its name is. "Only the
+streams of no name" is no stream, which a list of numbers cannot say. A view
+decides of a stream once, when it first looks at a record of it.
+
+**Where a line is in a view.** A row number means a line only within one
+generation, and a view starts another whenever its filter changes. What
+stays the same is the line: which line of which stream. So a view answers,
+for a line, the row it is, or when the filter leaves the line out the first
+row after where it would be, which is the view's end when nothing comes
+after. That is what lets whoever was looking at a line go on looking at it,
+or at the nearest thing to it, in the view another filter made. A view that
+is still filling has no answer for a line it has not come to, and says so by
+giving none; whoever asks, asks again. The answer is read off what a view
+already keeps of which rows it chose, so it costs no memory.
+
 **A filter that lets through no more than the one before** is filled from
 what that one let through. A view keeps which rows it chose, and when its
 filter is changed to one that can only choose among those, with fewer
-levels, more streams left out, every word it had now a part of one of the
+levels, more streams left out, fewer names shown or more left out, every
+word it had now a part of one of the
 new words, and the same matcher or one where there was none, the rows it
 had left out are left out again without being looked at, as far as it had
 looked. That is what typing a word is: each letter is a filter no wider
@@ -378,6 +402,10 @@ beside the session, and so is its text.
 **Protocol 2.** A filter gained two fields and a refusal gained two reasons
 and a line of detail, so the number moved. Protocol 1 is not spoken any
 more: there was nobody to speak it to.
+
+**Protocol 3.** A filter gained streams chosen by name, a question gained
+"which row is this line" and an answer the reply to it. Protocol 2 is not
+spoken any more either, for the same reason.
 
 ## Looking from somewhere else
 

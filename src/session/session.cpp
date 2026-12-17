@@ -169,6 +169,17 @@ const session::Timeline& Session::Impl::Rows() const { return timeline_; }
 
 const index::LineIndex& Session::Impl::IndexOf(StreamId stream) const { return streams_[stream]->index; }
 
+const std::string& Session::Impl::NameOf(StreamId stream) const { return streams_[stream]->name; }
+
+std::optional<RowOfLine> Session::Impl::RowOf(std::uint64_t generation, const LineOfStream& line) const {
+    const bool is_a_row =
+        generation == generation_ && line.stream < streams_.size() && line.line < timeline_.LineCount(line.stream);
+    if (!is_a_row) return std::nullopt;
+
+    // Every line that is a row of the session is in its own view.
+    return RowOfLine{timeline_.RowOf(line.stream, line.line), true};
+}
+
 Source& Session::Impl::SourceOf(StreamId stream) { return *streams_[stream]->source; }
 
 StreamId Session::Impl::AddStream(std::string name, std::unique_ptr<Source> source, StreamOptions options) {
@@ -476,6 +487,10 @@ RowsRead Session::ReadRows(std::uint64_t generation, std::uint64_t first_row, st
 
 std::optional<RecordRows> Session::RecordOf(std::uint64_t generation, std::uint64_t row) const {
     return impl_->RecordOf(generation, row);
+}
+
+std::optional<RowOfLine> Session::RowOf(std::uint64_t generation, const LineOfStream& line) const {
+    return impl_->RowOf(generation, line);
 }
 
 std::vector<StreamState> Session::Streams() const { return impl_->Streams(); }

@@ -32,7 +32,7 @@
 // it costs the same for a view of a hundred rows and of a hundred million.
 //
 // WHAT IT ASKS FOR. What was looked at: the rows that were read and are not
-// held, the record a row is in, the counts, the streams. While the end of
+// held, the record a row is in, the row a line is, the counts, the streams. While the end of
 // the view is being read, it also asks for the rows at the end wherever the
 // end is by then, so that whoever follows a growing view receives new rows
 // along with the news of them and sees no empty ones. It says when it holds
@@ -147,6 +147,14 @@ class ViewMirror {
     // record of a view may have grown since.
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row);
 
+    // Where a line of a stream is in the view, as last heard; nothing until
+    // it is, and nothing while the other end's view has not come to the line.
+    // One line at a time: asking about another forgets the answer about this
+    // one. A view that starts over forgets it too, and is asked again by
+    // whoever calls this again, which is how the line a list was showing is
+    // found in the view a new filter made.
+    [[nodiscard]] std::optional<RowOfLine> RowOf(std::uint64_t generation, const LineOfStream& line);
+
     // The session's counts and streams as last heard; nothing until they are.
     // Reading them asks for them again.
     [[nodiscard]] std::optional<Counts> CountsSoFar();
@@ -205,6 +213,8 @@ class ViewMirror {
         std::uint64_t round = 0;
         // The row it asked the record of.
         std::optional<std::uint64_t> record_of;
+        // The line it asked the row of.
+        std::optional<LineOfStream> row_of;
     };
 
     void StartOver();
@@ -230,6 +240,7 @@ class ViewMirror {
     // Blocks that lack no row of the view any more are not wanted.
     void ForgetWantsThatAreMet();
     void TakeRecord(const RecordFound& found);
+    void TakeLine(const LineFound& found);
     void TakeCounts(const Counts& counts, bool is_asked);
     void TakeStreams(const std::vector<StreamState>& streams);
 
@@ -254,6 +265,8 @@ class ViewMirror {
 
     std::optional<std::uint64_t> record_wanted_;
     std::optional<RecordFound> record_;
+    std::optional<LineOfStream> line_wanted_;
+    std::optional<LineFound> line_;
     bool counts_wanted_ = false;
     std::optional<Counts> counts_;
     bool streams_wanted_ = false;

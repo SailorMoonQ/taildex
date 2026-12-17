@@ -56,6 +56,34 @@ std::string Lowered(std::string_view text);
 // the records are: no level and no stream more, every word of `before` a
 // part of one of its own, and the same matcher or one where there was none.
 // What the matcher's name makes is the caller's to have kept the same.
+bool Names(const std::vector<std::string>& names, const std::string& name) {
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+// `filter` shows no stream, by its name, that `before` did not. Streams not
+// heard of yet have names nobody can list, so a filter that leaves names out
+// is never known to be no wider than one that shows only some.
+bool NamesAreNoWider(const Filter& filter, const Filter& before) {
+    const auto all_of = [](const std::vector<std::string>& names, const auto& holds) {
+        return std::all_of(names.begin(), names.end(), holds);
+    };
+
+    const bool was_only = before.names_are == StreamNames::kOnly;
+    const bool is_only = filter.names_are == StreamNames::kOnly;
+
+    if (was_only && is_only) {
+        return all_of(filter.stream_names, [&before](const std::string& name) { return Names(before.stream_names, name); });
+    }
+    if (!was_only && !is_only) {
+        return all_of(before.stream_names, [&filter](const std::string& name) { return Names(filter.stream_names, name); });
+    }
+    if (!was_only && is_only) {
+        return all_of(filter.stream_names, [&before](const std::string& name) { return !Names(before.stream_names, name); });
+    }
+
+    return false;
+}
+
 bool IsNoWiderThan(const Filter& filter, const Filter& before) {
     for (std::size_t level = 0; level < filter.levels.size(); ++level) {
         if (filter.levels[level] && !before.levels[level]) return false;
@@ -66,6 +94,8 @@ bool IsNoWiderThan(const Filter& filter, const Filter& before) {
             std::find(filter.streams_left_out.begin(), filter.streams_left_out.end(), left_out) != filter.streams_left_out.end();
         if (!still_left_out) return false;
     }
+
+    if (!NamesAreNoWider(filter, before)) return false;
 
     // A record that holds a word in one of its lines holds every part of
     // the word in that line.
@@ -107,6 +137,7 @@ class View::Impl {
     [[nodiscard]] bool HasLookedAtAll() const;
     [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
+    [[nodiscard]] std::optional<RowOfLine> RowOf(std::uint64_t generation, const LineOfStream& line) const;
     [[nodiscard]] std::size_t MemoryBytes() const;
     [[nodiscard]] std::optional<FilterProblem> Problem() const;
 
@@ -155,6 +186,8 @@ class View::Impl {
     // The matcher threw: the view empties and says so.
     void FailTheMatcher(std::string detail);
     [[nodiscard]] bool LetsThrough(StreamId stream, Level level) const;
+    // What the filter makes of a stream, by its number and its name.
+    [[nodiscard]] bool ShowsStream(StreamId stream) const;
     // What reading some of a record's lines showed, and what it cost.
     struct TextRead {
         TextSeen seen;
@@ -283,6 +316,12 @@ class View::Impl {
     };
     [[nodiscard]] Kept& KeptOf(StreamId stream);
     std::vector<Kept> kept_;
+
+    // Whether filter_ shows each stream, as far as that was asked.
+    static constexpr char kNotDecided = 0;
+    static constexpr char kShown = 1;
+    static constexpr char kNotShown = 2;
+    mutable std::vector<char> stream_is_shown_;
 };
 
 View::Impl::Impl(Session::Impl& session, Filter filter) : session_(session), session_runs_(session.Rows()) { SetFilter(std::move(filter)); }
@@ -337,6 +376,7 @@ void View::Impl::SetFilter(Filter filter) {
 
     filter_ = std::move(filter);
     matcher_changes_seen_ = session_.MatcherChanges();
+    stream_is_shown_.clear();
 
     Session::Impl::MatcherFor made = session_.MakeMatcher(filter_);
     matcher_ = std::move(made.matcher);
@@ -422,6 +462,22 @@ std::optional<RecordRows> View::Impl::RecordOf(std::uint64_t generation, std::ui
     return record;
 }
 
+std::optional<RowOfLine> View::Impl::RowOf(std::uint64_t generation, const LineOfStream& line) const {
+    if (generation != generation_ || session_.State().generation != session_generation_) return std::nullopt;
+
+    const std::optional<RowOfLine> in_session = session_.RowOf(session_generation_, line);
+    if (!in_session || in_session->row >= looked_at_) return std::nullopt;
+
+    // rows_ says of each row of the session looked at whether it was let
+    // through, and the how-manieth such row it is. So a row let through is
+    // that many rows into this view, and one left out has before it every
+    // row let through so far: all the rows before it, less the ones left out.
+    const session::Place place = rows_.At(in_session->row);
+    if (place.stream == kLetThrough) return RowOfLine{place.line, true};
+
+    return RowOfLine{in_session->row - place.line, false};
+}
+
 std::optional<FilterProblem> View::Impl::Problem() const { return problem_; }
 
 std::size_t View::Impl::MemoryBytes() const {
@@ -453,8 +509,22 @@ bool View::Impl::LetsThrough(StreamId stream, Level level) const {
     if (problem_) return false;
     if (!filter_.levels[LevelIndex(level)]) return false;
 
-    return std::find(filter_.streams_left_out.begin(), filter_.streams_left_out.end(), stream) ==
-           filter_.streams_left_out.end();
+    return ShowsStream(stream);
+}
+
+bool View::Impl::ShowsStream(StreamId stream) const {
+    // Decided once of each stream: neither its number nor its name changes.
+    if (stream >= stream_is_shown_.size()) stream_is_shown_.resize(std::size_t{stream} + 1, kNotDecided);
+    if (stream_is_shown_[stream] != kNotDecided) return stream_is_shown_[stream] == kShown;
+
+    const bool is_left_out_by_number =
+        std::find(filter_.streams_left_out.begin(), filter_.streams_left_out.end(), stream) != filter_.streams_left_out.end();
+    const bool is_named = Names(filter_.stream_names, session_.NameOf(stream));
+    const bool is_shown_by_name = filter_.names_are == StreamNames::kOnly ? is_named : !is_named;
+
+    const bool is_shown = !is_left_out_by_number && is_shown_by_name;
+    stream_is_shown_[stream] = is_shown ? kShown : kNotShown;
+    return is_shown;
 }
 
 index::LineSpan View::Impl::LineAt(StreamId stream, std::uint64_t line) {
@@ -851,6 +921,10 @@ RowsRead View::ReadRows(std::uint64_t generation, std::uint64_t first_row, std::
 
 std::optional<RecordRows> View::RecordOf(std::uint64_t generation, std::uint64_t row) const {
     return impl_->RecordOf(generation, row);
+}
+
+std::optional<RowOfLine> View::RowOf(std::uint64_t generation, const LineOfStream& line) const {
+    return impl_->RowOf(generation, line);
 }
 
 std::size_t View::MemoryBytes() const { return impl_->MemoryBytes(); }

@@ -433,6 +433,39 @@ TEST_CASE("the record a row is in is given for a row of the view's generation") 
     CHECK_FALSE(of_another_generation.record.has_value());
 }
 
+TEST_CASE("the row a line is, is given whatever generation the asker knew, once the view has come to the line") {
+    Far far;
+    far.Write("I one\nE two\n  under two\nI three\nE four\n");
+    Look look = LookOf(kAsker);
+    look.filter = OnlyErrors();
+    look.row_of = taildex::LineOfStream{0, 4};
+
+    // Nothing is looked at yet: the line may be in the view, and is not known to be.
+    const Seen too_soon = far.See(look);
+    far.DriveToTheEnd();
+
+    // The asker knows of no generation at all, and is answered.
+    const Seen found = far.See(look);
+    look.row_of = taildex::LineOfStream{0, 3};
+    const Seen left_out = far.See(look);
+    look.row_of = taildex::LineOfStream{0, 9};
+    const Seen no_such_line = far.See(look);
+    look.row_of = taildex::LineOfStream{5, 0};
+    const Seen no_such_stream = far.See(look);
+
+    CHECK_FALSE(too_soon.line.has_value());
+    REQUIRE(found.line.has_value());
+    CHECK(found.line->line == taildex::LineOfStream{0, 4});
+    CHECK(found.line->where.row == 2);
+    CHECK(found.line->where.is_in_view);
+    // "I three" is not in a view of errors: the error after it is where to look.
+    REQUIRE(left_out.line.has_value());
+    CHECK(left_out.line->where.row == 2);
+    CHECK_FALSE(left_out.line->where.is_in_view);
+    CHECK_FALSE(no_such_line.line.has_value());
+    CHECK_FALSE(no_such_stream.line.has_value());
+}
+
 TEST_CASE("counts and streams are given when they are asked for") {
     Far far;
     far.Write("I one\nE two\nE three\n");
@@ -719,7 +752,13 @@ TEST_CASE("a filter larger than the responder takes is refused, and makes no vie
     options.max_filter_words = 2;
     options.max_filter_word_bytes = 4;
     options.max_filter_streams = 1;
+    options.max_filter_stream_names = 2;
+    options.max_filter_stream_name_bytes = 5;
     Far far(options);
+    Look many_names = LookOf(5);
+    many_names.filter.stream_names = {"a", "b", "c"};
+    Look long_name = LookOf(6);
+    long_name.filter.stream_names = {"abcdef"};
     Look many_words = LookOf(1);
     many_words.filter.words = {"a", "b", "c"};
     Look long_word = LookOf(2);
@@ -729,7 +768,10 @@ TEST_CASE("a filter larger than the responder takes is refused, and makes no vie
     Look at_the_limits = LookOf(4);
     at_the_limits.filter.words = {"abcd", "b"};
     at_the_limits.filter.streams_left_out = {1};
+    at_the_limits.filter.stream_names = {"abcde", "b"};
 
+    CHECK(WhyRefused(far.Ask(many_names)) == Refusal::kFilterTooLarge);
+    CHECK(WhyRefused(far.Ask(long_name)) == Refusal::kFilterTooLarge);
     CHECK(WhyRefused(far.Ask(many_words)) == Refusal::kFilterTooLarge);
     CHECK(WhyRefused(far.Ask(long_word)) == Refusal::kFilterTooLarge);
     CHECK(WhyRefused(far.Ask(many_streams)) == Refusal::kFilterTooLarge);

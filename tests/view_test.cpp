@@ -33,6 +33,9 @@ using taildex::Format;
 using taildex::Level;
 using taildex::ParsedLine;
 using taildex::Filter;
+using taildex::LineOfStream;
+using taildex::RowOfLine;
+using taildex::StreamNames;
 using taildex::Row;
 using taildex::RowsRead;
 using taildex::Session;
@@ -66,12 +69,12 @@ class LeveledFormat final : public Format {
 
 // A session whose streams the test goes on writing to.
 struct Streams {
-    StreamId Add(std::string text) {
+    StreamId Add(std::string text, std::string name = "stream") {
         StreamOptions options;
         options.format = std::make_shared<LeveledFormat>();
         auto owned = std::make_unique<MemorySource>(std::move(text));
         sources.push_back(owned.get());
-        return session.AddStream("stream", std::move(owned), std::move(options));
+        return session.AddStream(std::move(name), std::move(owned), std::move(options));
     }
 
     Streams() { taildex::testing::AddTestMatchers(session); }
@@ -133,6 +136,9 @@ Rows Filtered(Session& session, const Filter& filter) {
         for (const StreamId left_out : filter.streams_left_out) {
             if (left_out == rows[begin].stream) passes = false;
         }
+        const std::string name = session.Streams()[rows[begin].stream].name;
+        const bool is_named = std::find(filter.stream_names.begin(), filter.stream_names.end(), name) != filter.stream_names.end();
+        if (is_named != (filter.names_are == taildex::StreamNames::kOnly)) passes = false;
         for (const std::string& word : filter.words) {
             bool found = false;
             for (std::size_t row = begin; row < end; ++row) {
@@ -325,6 +331,176 @@ TEST_CASE("a stream left out has no rows in the view, and a stream added later h
 
     CHECK(before == Rows{"1:t2 I x"});
     CHECK(RowsOf(view) == Rows{"1:t2 I x", "2:t9 I late"});
+}
+
+Filter OnlyNamed(std::vector<std::string> names) {
+    Filter filter;
+    filter.names_are = StreamNames::kOnly;
+    filter.stream_names = std::move(names);
+    return filter;
+}
+
+Filter NotNamed(std::vector<std::string> names) {
+    Filter filter;
+    filter.stream_names = std::move(names);
+    return filter;
+}
+
+TEST_CASE("only the streams of the names given are shown, every stream of a name, and one added later by its name") {
+    Streams streams;
+    streams.Add("t1 I a\nt5 I e\n", "north");
+    streams.Add("t2 I x\n", "south");
+    streams.Add("t3 I again\n", "north");
+    View view(streams.session, OnlyNamed({"north"}));
+    FillUp(streams.session, view);
+    const Rows before = RowsOf(view);
+
+    // Nobody told the view of these two: one has the name, one has not.
+    streams.Add("t7 I started over\n", "north");
+    streams.Add("t8 I a stranger\n", "west");
+    FillUp(streams.session, view);
+
+    CHECK(before == Rows{"0:t1 I a", "2:t3 I again", "0:t5 I e"});
+    CHECK(RowsOf(view) == Rows{"0:t1 I a", "2:t3 I again", "0:t5 I e", "3:t7 I started over"});
+    CHECK(RowsOf(view) == Filtered(streams.session, OnlyNamed({"north"})));
+}
+
+TEST_CASE("only the streams of no name is no stream, now and later") {
+    Streams streams;
+    streams.Add("t1 I a\n", "north");
+    View view(streams.session, OnlyNamed({}));
+    FillUp(streams.session, view);
+    const Rows before = RowsOf(view);
+
+    streams.Add("t2 I late\n", "south");
+    FillUp(streams.session, view);
+
+    CHECK(before.empty());
+    CHECK(RowsOf(view).empty());
+    CHECK(view.State().caught_up);
+}
+
+TEST_CASE("the streams of the names given are left out, and one added later by its name") {
+    Streams streams;
+    streams.Add("t1 I a\n", "north");
+    streams.Add("t2 I x\n", "south");
+    View view(streams.session, NotNamed({"south"}));
+    FillUp(streams.session, view);
+
+    streams.Add("t7 I started over\n", "south");
+    streams.Add("t8 I a stranger\n", "west");
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"0:t1 I a", "3:t8 I a stranger"});
+}
+
+TEST_CASE("a stream is shown when its number and its name both let it") {
+    Streams streams;
+    streams.Add("t1 I a\n", "north");
+    streams.Add("t2 I b\n", "north");
+    streams.Add("t3 I c\n", "south");
+    Filter filter = OnlyNamed({"north"});
+    filter.streams_left_out = {0};
+    View view(streams.session, filter);
+    FillUp(streams.session, view);
+
+    CHECK(RowsOf(view) == Rows{"1:t2 I b"});
+}
+
+TEST_CASE("a line is found among a view's rows: its row, or the first row after where it would be") {
+    Streams streams;
+    const StreamId first = streams.Add("t1 I a\n under a\nt3 E c\nt5 I e\n");
+    const StreamId second = streams.Add("t2 E x\nt4 I y\nt6 E z\n");
+    View view(streams.session, OnlyLevels({Level::kError}));
+    FillUp(streams.session, view);
+    const std::uint64_t generation = view.State().generation;
+    REQUIRE(RowsOf(view) == Rows{"1:t2 E x", "0:t3 E c", "1:t6 E z"});
+
+    const auto where = [&](StreamId stream, std::uint64_t line) { return view.RowOf(generation, LineOfStream{stream, line}); };
+
+    // In the view: the row it is.
+    REQUIRE(where(second, 0));
+    CHECK(where(second, 0)->row == 0);
+    CHECK(where(second, 0)->is_in_view);
+    CHECK(where(first, 2)->row == 1);
+    CHECK(where(first, 2)->is_in_view);
+    CHECK(where(second, 2)->row == 2);
+
+    // Left out: the first row after where it would be, and the end when
+    // nothing comes after.
+    REQUIRE(where(first, 0));
+    CHECK(where(first, 0)->row == 0);
+    CHECK_FALSE(where(first, 0)->is_in_view);
+    CHECK(where(first, 1)->row == 0);
+    CHECK(where(second, 1)->row == 2);
+    CHECK_FALSE(where(second, 1)->is_in_view);
+    CHECK(where(first, 3)->row == 2);
+    CHECK_FALSE(where(first, 3)->is_in_view);
+
+    // A line that is no row, a stream that is none, a generation that is gone.
+    CHECK_FALSE(where(first, 4));
+    CHECK_FALSE(where(7, 0));
+    CHECK_FALSE(view.RowOf(generation + 1, LineOfStream{second, 0}));
+}
+
+TEST_CASE("a line a view has not looked as far as is not found yet, and is when it has") {
+    Streams streams;
+    std::string text;
+    for (int line = 0; line < 400; ++line) text += "t1 I line\n";
+    const StreamId stream = streams.Add(text);
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    View view(streams.session, Filter{});
+
+    // A little of it looked at.
+    view.Advance(20);
+    const std::uint64_t generation = view.State().generation;
+    const std::uint64_t looked_at = view.State().end_row;
+    REQUIRE(looked_at > 0);
+    REQUIRE(looked_at < 399);
+
+    CHECK(view.RowOf(generation, LineOfStream{stream, 0}));
+    CHECK_FALSE(view.RowOf(generation, LineOfStream{stream, 399}));
+
+    FillUp(streams.session, view);
+
+    REQUIRE(view.RowOf(generation, LineOfStream{stream, 399}));
+    CHECK(view.RowOf(generation, LineOfStream{stream, 399})->row == 399);
+}
+
+TEST_CASE("a line is found in the session's own view when it is a row") {
+    Streams streams;
+    const StreamId first = streams.Add("t1 I a\nt3 I c\n");
+    const StreamId second = streams.Add("t2 I x\n");
+    while (!streams.session.Poll(kNoBudget).caught_up) {
+    }
+    const std::uint64_t generation = streams.session.State().generation;
+
+    REQUIRE(streams.session.RowOf(generation, LineOfStream{first, 1}));
+    CHECK(streams.session.RowOf(generation, LineOfStream{first, 1})->row == 2);
+    CHECK(streams.session.RowOf(generation, LineOfStream{second, 0})->is_in_view);
+    CHECK_FALSE(streams.session.RowOf(generation, LineOfStream{first, 2}));
+    CHECK_FALSE(streams.session.RowOf(generation + 1, LineOfStream{first, 0}));
+}
+
+TEST_CASE("finding a line costs a view no memory") {
+    Streams streams;
+    std::string text;
+    for (int line = 0; line < 5000; ++line) text += line % 3 == 0 ? "t1 E line\n" : "t1 I line\n";
+    const StreamId stream = streams.Add(text);
+    View view(streams.session, OnlyLevels({Level::kError}));
+    FillUp(streams.session, view);
+    const std::size_t before = view.MemoryBytes();
+
+    for (std::uint64_t line = 0; line < 5000; ++line) {
+        const std::optional<RowOfLine> where = view.RowOf(view.State().generation, LineOfStream{stream, line});
+        REQUIRE(where);
+        REQUIRE(where->is_in_view == (line % 3 == 0));
+        // Every third line is a row: the rows before a line are the thirds before it.
+        REQUIRE(where->row == (line + 2) / 3);
+    }
+
+    CHECK(view.MemoryBytes() == before);
 }
 
 TEST_CASE("every word must be in the record, in any of its lines and in any order") {
@@ -1288,12 +1464,17 @@ TEST_CASE("a filter that lets through no more than the one before looks only at 
 
 TEST_CASE("each way a filter can let through no more is filled from the one before") {
     Streams streams;
-    streams.Add(MostlyNothing());
-    streams.Add("t1 I wanted, in another stream\n");
+    streams.Add(MostlyNothing(), "north");
+    streams.Add("t1 I wanted, in another stream\n", "south");
     while (!streams.session.Poll(kNoBudget).caught_up) {
     }
     const Filter before = WithWords({"wanted"});
 
+    Filter a_name_left_out = before;
+    a_name_left_out.stream_names = {"south"};
+    Filter only_a_name = before;
+    only_a_name.names_are = StreamNames::kOnly;
+    only_a_name.stream_names = {"north"};
     Filter fewer_levels = before;
     fewer_levels.levels = taildex::LevelsFrom(Level::kError);
     Filter fewer_streams = before;
@@ -1306,7 +1487,8 @@ TEST_CASE("each way a filter can let through no more is filled from the one befo
     with_a_matcher.matcher_argument = "here";
     const Filter same = before;
 
-    for (const Filter& filter : {fewer_levels, fewer_streams, more_words, longer_word, with_a_matcher, same}) {
+    for (const Filter& filter :
+         {fewer_levels, fewer_streams, a_name_left_out, only_a_name, more_words, longer_word, with_a_matcher, same}) {
         View view(streams.session, before);
         View made_new(streams.session, filter);
         FillUp(streams.session, view);
@@ -1393,15 +1575,25 @@ TEST_CASE("bytes looked through where a filter before let much through are not k
 
 TEST_CASE("a filter that may let through more than the one before is filled from nothing") {
     Streams streams;
-    streams.Add(MostlyNothing());
-    streams.Add("t1 I wanted, in another stream\n");
+    streams.Add(MostlyNothing(), "north");
+    streams.Add("t1 I wanted, in another stream\n", "south");
     while (!streams.session.Poll(kNoBudget).caught_up) {
     }
     Filter before = WithWords({"wanted", "here"});
     before.levels = taildex::LevelsFrom(Level::kInfo);
     before.streams_left_out = {1};
+    before.names_are = StreamNames::kOnly;
+    before.stream_names = {"north"};
     before.matcher = "has";
     before.matcher_argument = "wanted here";
+
+    Filter another_name = before;
+    another_name.stream_names = {"north", "south"};
+    // Which names there will be is not known, so leaving some out may show
+    // one that showing only some did not.
+    Filter names_left_out = before;
+    names_left_out.names_are = StreamNames::kLeftOut;
+    names_left_out.stream_names = {"south"};
 
     Filter more_levels = before;
     more_levels.levels = Filter{}.levels;
@@ -1418,7 +1610,8 @@ TEST_CASE("a filter that may let through more than the one before is filled from
     Filter no_matcher = before;
     no_matcher.matcher.clear();
 
-    for (const Filter& filter : {more_levels, more_streams, fewer_words, shorter_word, another_word, another_argument, no_matcher}) {
+    for (const Filter& filter : {more_levels, more_streams, another_name, names_left_out, fewer_words, shorter_word,
+                                 another_word, another_argument, no_matcher}) {
         View view(streams.session, before);
         View made_new(streams.session, filter);
         FillUp(streams.session, view);

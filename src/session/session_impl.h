@@ -45,6 +45,7 @@ class Session::Impl {
     [[nodiscard]] bool HasNothingToRead() const;
     [[nodiscard]] RowsRead ReadRows(std::uint64_t generation, std::uint64_t first_row, std::size_t max_rows);
     [[nodiscard]] std::optional<RecordRows> RecordOf(std::uint64_t generation, std::uint64_t row) const;
+    [[nodiscard]] std::optional<RowOfLine> RowOf(std::uint64_t generation, const LineOfStream& line) const;
     [[nodiscard]] std::vector<StreamState> Streams() const;
     [[nodiscard]] Counts CountsSoFar() const;
     [[nodiscard]] std::uint64_t LastGeneration() const;
@@ -56,6 +57,7 @@ class Session::Impl {
     [[nodiscard]] std::uint64_t TakeGeneration();
     [[nodiscard]] const session::Timeline& Rows() const;
     [[nodiscard]] const index::LineIndex& IndexOf(StreamId stream) const;
+    [[nodiscard]] const std::string& NameOf(StreamId stream) const;
     [[nodiscard]] Source& SourceOf(StreamId stream);
     // The row at `row`, which must be below the view's end.
     [[nodiscard]] Row ReadRow(std::uint64_t row);
