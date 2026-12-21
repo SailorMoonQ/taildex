@@ -105,8 +105,19 @@ QHash<int, QByteArray> ViewListModel::roleNames() const {
 AskerId ViewListModel::Asker() const { return asker_; }
 
 void ViewListModel::SetFilter(Filter filter) {
+    // The reset begins before the mirror starts over, so that the rows being
+    // left can still be read while a list is told they are about to go.
+    const bool was_caught_up = shown_.caught_up;
+    const qulonglong rows_in_view_before = viewRowCount();
+
+    beginResetModel();
     mirror_.SetFilter(std::move(filter));
-    Show(mirror_.State());
+    shown_ = mirror_.State();
+    rows_ = RowsOf(shown_);
+    endResetModel();
+
+    if (shown_.caught_up != was_caught_up) emit caughtUpChanged();
+    if (viewRowCount() != rows_in_view_before) emit viewRowCountChanged();
     emit filterSet();
 }
 

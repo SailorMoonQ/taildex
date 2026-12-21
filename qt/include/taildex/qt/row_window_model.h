@@ -33,6 +33,18 @@
 // would be. Until the view has answered, which for a view that is filling is
 // when it has come as far as the line, the window is empty and `seeksItsLine`
 // is true: it shows no rows of some other part of the view meanwhile.
+//
+// THE ROWS ON THE SCREEN STAY UNTIL OTHERS CAN TAKE THEIR PLACE. A view that
+// starts over has no rows until the other end is heard, and a window that
+// went empty with it would blink at every filter typed. So the window keeps
+// the rows it had, as they were, and `holdsRows` is true: until the new view
+// has a screen of rows here at the place the window goes to, or has caught
+// up, or two answers have come (a view slow to fill does not leave rows of
+// the old one up for long), or the window is moved, resized, put on a line or
+// told to follow the end. Then it is reset once, with the new rows.
+// A view that starts over because the other end has another one is not held:
+// the old rows are gone before the window hears of it. While it holds, `firstRow` and `sourceRows`
+// are what they were, and the window sends no signal about rows.
 // ShowFromLine() puts a window on a line the same way, for whoever kept the
 // line while there was no window. Moving the window, or having it follow the
 // end, ends the seeking.
@@ -43,6 +55,7 @@
 // and rows are inserted at and removed from its end as that changes.
 //
 #include <optional>
+#include <vector>
 
 #include <QAbstractListModel>
 #include <QByteArray>
@@ -63,6 +76,7 @@ class RowWindowModel final : public QAbstractListModel {
     Q_PROPERTY(bool followsEnd READ followsEnd WRITE setFollowsEnd NOTIFY followsEndChanged)
     Q_PROPERTY(int sourceRows READ sourceRows NOTIFY sourceRowsChanged)
     Q_PROPERTY(bool seeksItsLine READ seeksItsLine NOTIFY seeksItsLineChanged)
+    Q_PROPERTY(bool holdsRows READ holdsRows NOTIFY sourceRowsChanged)
 
  public:
     // `source` is borrowed and must outlive the window. The roles are its.
@@ -90,8 +104,12 @@ class RowWindowModel final : public QAbstractListModel {
     // Moves the window by so many rows, down when positive.
     Q_INVOKABLE void scrollBy(int rows);
 
-    // The window is waiting to hear where its line is, and has no rows.
+    // The window is waiting to hear where its line is, and has no rows of the
+    // new view.
     [[nodiscard]] bool seeksItsLine() const;
+    // The window shows the rows it had before the view started over, until
+    // the new view has rows to put in their place.
+    [[nodiscard]] bool holdsRows() const;
     // Puts the window where `line` is in the view, once the view says where,
     // and has it not follow the end.
     void ShowFromLine(const LineOfStream& line);
@@ -124,6 +142,22 @@ class RowWindowModel final : public QAbstractListModel {
     // the time a view says it started over, its rows are gone.
     void NoteTheFirstLine();
     void OnSourceDataChanged(const QModelIndex& first, const QModelIndex& last);
+    // Keeps the rows on the screen, every role of them, as they are now.
+    void Hold();
+    [[nodiscard]] bool IsReadyToLetGo() const;
+    void OnSourceHeard();
+    void LetGoWhenReady();
+    // Shows the window's own rows again, in one reset.
+    void LetGo();
+
+    // What the window showed when its view started over.
+    struct Held {
+        int first_row = 0;
+        int source_rows = 0;
+        std::vector<QHash<int, QVariant>> rows;
+        // Answers heard since.
+        int answers = 0;
+    };
 
     ViewListModel& source_;
     int first_row_ = 0;
@@ -136,6 +170,7 @@ class RowWindowModel final : public QAbstractListModel {
     std::optional<LineOfStream> first_line_;
     // The line the window is to be put on when the view says where it is.
     std::optional<LineOfStream> line_sought_;
+    std::optional<Held> held_;
 };
 
 }  // namespace taildex::qt

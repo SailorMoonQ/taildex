@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <QAbstractItemModelTester>
@@ -34,6 +35,7 @@ using taildex::qt_testing::OnlyErrors;
 using taildex::qt_testing::Remote;
 using taildex::qt_testing::RowOf;
 using taildex::qt_testing::Signals;
+using taildex::qt_testing::TextAt;
 using taildex::DriveBudget;
 using taildex::Filter;
 
@@ -323,7 +325,7 @@ TEST_CASE("a source that is reset leaves a window that follows at the end, and o
     const Signals sent(windowed.window);
 
     windowed.local.model->SetFilter(OnlyErrors());
-    const int rows_when_emptied = windowed.window.rowCount();
+    const std::vector<std::string> held_while_following = windowed.Texts();
     windowed.local.TickToTheEnd();
     const std::vector<std::string> following = windowed.Texts();
 
@@ -333,14 +335,16 @@ TEST_CASE("a source that is reset leaves a window that follows at the end, and o
     windowed.window.setFollowsEnd(false);
     REQUIRE(windowed.Texts() == Lines{"E four", "E five"});
     windowed.local.model->SetFilter(Filter{});
-    const int rows_while_seeking = windowed.window.rowCount();
+    const std::vector<std::string> held_while_seeking = windowed.Texts();
     const bool seeks = windowed.window.seeksItsLine();
     windowed.local.TickToTheEnd();
 
+    // One reset for each filter: the window held its rows until the new view
+    // had its own, and was reset once then.
     CHECK(sent.resets == 2);
-    CHECK(rows_when_emptied == 0);
+    CHECK(held_while_following == Lines{"E four", "E five"});
     CHECK(following == Lines{"E four", "E five"});
-    CHECK(rows_while_seeking == 0);
+    CHECK(held_while_seeking == Lines{"E four", "E five"});
     CHECK(seeks);
     CHECK_FALSE(windowed.window.seeksItsLine());
     CHECK(windowed.Texts() == Lines{"E four", "E five"});
@@ -524,6 +528,12 @@ TEST_CASE("a window stays right through anything that happens to it and to its s
         const int source_rows = windowed.local.model->rowCount();
         const int first_row = windowed.window.firstRow();
         REQUIRE(first_row >= 0);
+        // ...unless it holds the rows of the view before: then it has those,
+        // and is not more than a screen of them.
+        if (windowed.window.holdsRows()) {
+            REQUIRE(windowed.window.rowCount() <= windowed.window.windowRows());
+            continue;
+        }
         // ...unless it is waiting to hear where its line is: then it has none.
         if (windowed.window.seeksItsLine()) {
             REQUIRE(windowed.window.rowCount() == 0);
@@ -540,4 +550,77 @@ TEST_CASE("a window stays right through anything that happens to it and to its s
     const std::size_t first_row = static_cast<std::size_t>(windowed.window.firstRow());
     REQUIRE(first_row + shown.size() <= expected.size());
     for (std::size_t row = 0; row < shown.size(); ++row) CHECK(shown[row] == expected[first_row + row]);
+}
+
+TEST_CASE("a window keeps the rows it had while the new view of another filter has none, and is reset once") {
+    Remote remote;
+    RowWindowModel window(remote.model);
+    const QAbstractItemModelTester tester(&window, QAbstractItemModelTester::FailureReportingMode::Fatal);
+    window.setWindowRows(3);
+    remote.far.sources[0]->Append("I one\nE two\nI three\nE four\nI five\nE six\n");
+    remote.Settle();
+    REQUIRE(window.rowCount() == 3);
+    const Lines before = {TextAt(remote.model, 3), TextAt(remote.model, 4), TextAt(remote.model, 5)};
+    const Signals sent(window);
+
+    remote.model.SetFilter(OnlyErrors());
+    Lines held;
+    for (int row = 0; row < window.rowCount(); ++row) {
+        held.push_back(window.data(window.index(row, 0), ViewListModel::TextRole).toString().toStdString());
+    }
+    const bool holds = window.holdsRows();
+    const int held_source_rows = window.sourceRows();
+    const int signals_while_held = sent.All();
+
+    remote.Settle();
+
+    CHECK(holds);
+    CHECK(held == before);
+    CHECK(held_source_rows == 6);
+    CHECK(signals_while_held == 0);
+    CHECK_FALSE(window.holdsRows());
+    CHECK(sent.resets == 1);
+    CHECK(window.sourceRows() == 3);
+    CHECK(window.data(window.index(2, 0), ViewListModel::TextRole).toString().toStdString() == "E six");
+}
+
+TEST_CASE("a window that holds its rows lets them go when it is moved") {
+    Remote remote;
+    RowWindowModel window(remote.model);
+    const QAbstractItemModelTester tester(&window, QAbstractItemModelTester::FailureReportingMode::Fatal);
+    window.setWindowRows(2);
+    remote.far.sources[0]->Append("I one\nE two\nI three\nE four\n");
+    remote.Settle();
+
+    remote.model.SetFilter(OnlyErrors());
+    const bool holds = window.holdsRows();
+    window.setFirstRow(0);
+
+    CHECK(holds);
+    CHECK_FALSE(window.holdsRows());
+    CHECK(window.firstRow() == 0);
+}
+
+TEST_CASE("a window holds its rows for two answers at most over a view slow to fill") {
+    Remote remote;
+    RowWindowModel window(remote.model);
+    const QAbstractItemModelTester tester(&window, QAbstractItemModelTester::FailureReportingMode::Fatal);
+    window.setWindowRows(2);
+    remote.far.sources[0]->Append("I one\nE two\n");
+    remote.Settle();
+
+    remote.model.SetFilter(OnlyErrors());
+    REQUIRE(window.holdsRows());
+    // Two made-up answers that say the new view is filling and has nothing
+    // yet: of the filter asked for, of a generation of the far side's own.
+    for (int answer = 0; answer < 2; ++answer) {
+        const std::optional<taildex::Question> question = remote.model.TakeQuestion();
+        REQUIRE(question.has_value());
+        taildex::Answer made = AnswerOf(question->id, 99, 0, 0, {});
+        std::get<taildex::Seen>(made.what).filter_serial = std::get<taildex::Look>(question->what).filter_serial;
+        remote.model.Accept(made);
+    }
+
+    CHECK_FALSE(window.holdsRows());
+    CHECK(window.rowCount() == 0);
 }

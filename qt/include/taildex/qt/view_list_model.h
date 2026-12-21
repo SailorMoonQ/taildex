@@ -107,6 +107,8 @@ class ViewListModel final : public QAbstractListModel {
     [[nodiscard]] AskerId Asker() const;
 
     // Another filter: the model is reset and empty until the view is heard.
+    // The reset begins while the rows of the old filter can still be read, so
+    // whoever is told it is about to come can keep what it shows.
     void SetFilter(Filter filter);
 
     // The exchange, as the mirror has it.

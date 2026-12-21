@@ -469,9 +469,13 @@ What to know when you make it yours:
   not have, and, when the view is in another process, until the answer has
   come.
 - **After `SetFilter()`** the model is empty until the next tick and then
-  holds what passes. The window is at the end of it when it follows the end.
+  holds what passes. The window does not go empty with it: it keeps the rows
+  that were on the screen, and `holdsRows` is true, until the new view has
+  a screen of rows to put in their place (or has caught up, or two answers
+  have come, or the window is moved), so a page does not blink at every
+  word typed. The window is at the end of the model when it follows the end.
   When it does not, it stays on the line its first row was: it has no rows
-  and `seeksItsLine` is true until the view says where that line is now,
+  of the new view and `seeksItsLine` is true until the view says where that line is now,
   and then it is there, or at the row after where the line would be when
   the filter leaves it out. `ShowFromLine(line)` puts a window on a line
   you kept the same way, and `FirstLine()` is the line to keep.

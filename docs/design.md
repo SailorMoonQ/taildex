@@ -636,6 +636,19 @@ shown meanwhile. The same is offered to whoever kept a line while there was
 no window, a page that was closed and is opened again. A view that has
 everything and has no such line leaves the window at its start.
 
+**A window keeps its rows until others can take their place.** A view that
+starts over has no rows until the other end is heard, and a window that went
+empty with it would blink at every filter typed. So when the view of another
+filter is about to start over, the window keeps the rows on the screen as
+they were, and says it holds them; meanwhile it says nothing about rows, and
+its first row and its count of the source's rows are what they were. It lets
+them go, in one reset, when the new view has a screen of rows here where the
+window goes, or has caught up, or two answers have come, so that a view slow
+to fill does not leave the old rows up for long; and at once when the window
+is moved, made taller or shorter, put on a line, or told to follow the end.
+A view that starts over because the other end has another one is not held:
+its rows are gone before the window hears of it.
+
 **More rows than Qt can count.** Qt counts rows in an `int`. A view with more
 rows than that is shown up to its first 2,147,483,647, and the model says how
 many the view has.

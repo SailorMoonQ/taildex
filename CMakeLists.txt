@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(taildex
-    VERSION 0.5.0
+    VERSION 0.6.0
     DESCRIPTION "Headless engine for viewing large, growing log files"
     LANGUAGES CXX)
 
